@@ -8,9 +8,13 @@ const profile = arg('profile-dir'); // отдельный профиль нуж�
 if (profile) app.setPath('userData', path.resolve(profile));
 if (!app.requestSingleInstanceLock()) app.exit(0);
 
+require('./log').keepLog(path.join(app.getPath('userData'), 'log.txt'));
+process.on('uncaughtException', (e) => console.error('непредвиденная ошибка:', e));
+process.on('unhandledRejection', (e) => console.error('непредвиденная ошибка:', e));
+
 const { World } = require('./world');
 const { Pet } = require('./pet');
-const { Link } = require('./link');
+const { Link, cleanText } = require('./link');
 const { Store } = require('./store');
 const { Updates } = require('./updates');
 const { createCode, normalizeCode } = require('./secret');
@@ -22,6 +26,7 @@ const debugFile = arg('debug-file');
 const brokers = arg('brokers');
 
 let store; let world; let updates; let link; let me; let friend; let tray; let settings;
+let away = false; let locked = false; let heardAt = 0;
 let friendProfile = null; let servers = { up: 0, total: 0 }; let quitting = false;
 
 app.on('second-instance', () => openSettings());
@@ -32,6 +37,7 @@ app.whenReady().then(async () => {
   world = new World();
   world.catchMouse = store.data.catchMouse;
   world.paused = !store.data.shown;
+  world.ghost = store.data.ghost / 100;
   updates = new Updates({ onChange: refreshTray, beforeInstall: goodbye });
 
   me = new Pet('me', world.mover);
@@ -44,7 +50,7 @@ app.whenReady().then(async () => {
 
   link = new Link({ readFile: (hash) => { const m = store.readModel(hash); return m && m.bytes; }, brokers: brokers ? brokers.split(',') : undefined });
   link.on('friend', onFriend);
-  link.on('event', (name) => { if (name === 'wave' && friend) { friend.greet(Date.now()); friend.say('привет!'); } });
+  link.on('event', onFriendEvent);
   link.on('file', async (hash, bytes) => { if (store.writeModel(hash, bytes)) await dressFriend(); });
   link.on('progress', (p) => { if (friend) friend.say(`переодеваюсь… ${Math.round(p * 100)}%`, 4000); });
   link.on('servers', (s) => { servers = s; pushStatus(); });
@@ -54,12 +60,16 @@ app.whenReady().then(async () => {
   makeTray();
   applyAutostart();
   for (const ev of ['display-metrics-changed', 'display-added', 'display-removed']) screen.on(ev, () => world.lookScreens());
-  powerMonitor.on('suspend', () => link.stop());
-  powerMonitor.on('resume', () => { if (store.data.code) link.start(store.data.code, myProfile()); });
+  powerMonitor.on('suspend', () => { link.stop(); world.nap(true); });
+  powerMonitor.on('resume', () => { if (!locked) world.nap(false); if (store.data.code) link.start(store.data.code, myProfile()); });
+  powerMonitor.on('lock-screen', () => { locked = true; world.nap(true); checkAway(); });
+  powerMonitor.on('unlock-screen', () => { locked = false; world.nap(false); checkAway(); });
+  setInterval(checkAway, 2000);
 
   if (!store.data.welcomed && !process.argv.includes('--no-welcome')) openSettings();
   if (debugFile) setInterval(writeDebug, 250);
   if (debugFile && arg('wander')) setInterval(() => { for (const p of world.pets) if (p.mode === 'rest') p.moveAfter = 0; }, Number(arg('wander')) * 1000);
+  if (debugFile && arg('meet')) setInterval(() => { world.duo.at = 0; }, Number(arg('meet')) * 1000);
   if (debugFile && process.argv.includes('--test-update')) testUpdate();
 });
 
@@ -91,9 +101,45 @@ function ownModel() {
   return m ? [m.bytes, m.type] : builtin(store.data.model);
 }
 
+/** Если пять минут никто не трогает мышь и клавиатуру, персонаж засыпает, а у друга на экране это тоже видно. */
+function checkAway() {
+  world.idle = debugFile && arg('idle') ? (Date.now() % 30000 > 15000 ? Number(arg('idle')) : 0) : powerMonitor.getSystemIdleTime();
+  const now = locked || world.idle > 300;
+  if (now === away) return;
+  away = now;
+  me.doze(away);
+  if (store.data.shareAway) link.setMe(myProfile());
+}
+
+// --- Приветы и сообщения ---
+
+const EMOTES = { wave: ['wave', 'привет!', 3], heart: ['happy', '♥ ♥ ♥', 3.5], dance: ['dance', '♪ ♫', 8], say: ['wave', '', 3] };
+
+function perform(p, name, text) {
+  const [act, words, sec] = EMOTES[name];
+  p.greet(Date.now(), act, sec);
+  const said = text || words;
+  p.tell(said, text ? Math.min(14000, 4500 + said.length * 90) : 2600);
+}
+
+/** Мой персонаж делает это здесь и на экране у друга. */
+function sendEmote(name, text = '') {
+  perform(me, name, text);
+  if (name === 'dance' && friend) friend.greet(Date.now(), 'dance', 8);
+  link.sendEvent(name, text);
+}
+
+function onFriendEvent(name, text) {
+  if (!friend || !Object.hasOwn(EMOTES, name) || (name === 'say' && !text)) return;
+  if (Date.now() - heardAt < 400) return; // случайная очередь из десятков сообщений не должна мельтешить
+  heardAt = Date.now();
+  perform(friend, name, name === 'say' ? text : '');
+  if (name === 'dance') me.greet(Date.now(), 'dance', 8);
+}
+
 function myProfile() {
-  const { name, model, custom } = store.data;
-  return { name, model, ...(custom ? { custom: { hash: custom.hash, type: custom.type, size: custom.size } } : {}) };
+  const { name, model, custom, shareAway } = store.data;
+  return { name, model, ...(away && shareAway ? { away: true } : {}), ...(custom ? { custom: { hash: custom.hash, type: custom.type, size: custom.size } } : {}) };
 }
 
 async function onFriend(p) {
@@ -111,6 +157,7 @@ async function onFriend(p) {
   }
   friend.name = p.name || 'Друг';
   friend.sync();
+  friend.doze(Boolean(p.away));
   await dressFriend();
   if (!friendProfile) return; // успел уйти, пока грузилась модель
   friend.wanted = true;
@@ -146,14 +193,20 @@ onPet('pet:hover', (p, v) => p.setHover(Boolean(v)));
 onPet('pet:drag', (p, v) => { if (v) p.startDrag(world); else p.endDrag(world); });
 onPet('pet:poke', (p) => {
   if (p === me) { p.greet(Date.now(), 'happy'); p.say(['♥', 'мур', 'хи-хи', '✿', 'ой!'][Math.floor(Math.random() * 5)]); return; }
-  me.greet(Date.now());
-  me.say('привет!');
-  link.sendEvent('wave');
+  sendEmote('wave');
 });
 onPet('pet:menu', (p) => {
+  const name = friendProfile && (friendProfile.name || 'друг');
   Menu.buildFromTemplate([
+    ...(name ? [
+      { label: 'Помахать', click: () => sendEmote('wave') },
+      { label: 'Послать сердечко', click: () => sendEmote('heart') },
+      { label: 'Потанцевать вместе', click: () => sendEmote('dance') },
+      { label: 'Написать…', click: () => openSettings('say') },
+      { type: 'separator' },
+    ] : []),
     { label: p === me ? 'Пересесть в другое место' : 'Пусть пересядет', click: () => p.relocate(world, true) },
-    { label: 'Настройки', click: openSettings },
+    { label: 'Настройки', click: () => openSettings() },
     { label: 'Спрятать персонажей', click: () => showPets(false) },
   ]).popup();
 });
@@ -162,7 +215,7 @@ onPet('pet:menu', (p) => {
 
 function trayMenu() {
   return Menu.buildFromTemplate([
-    { label: 'Настройки', click: openSettings },
+    { label: 'Настройки', click: () => openSettings() },
     { label: 'Запускать при старте Windows', type: 'checkbox', checked: store.data.autostart, click: (item) => setAutostart(item.checked) },
     { label: updates.busy || 'Проверить обновления', enabled: !updates.busy, click: () => updates.check() },
     { type: 'separator' },
@@ -190,7 +243,7 @@ function hint(title, content) {
 
 function makeTray() {
   tray = new Tray(nativeImage.createFromPath(path.join(ASSETS, 'tray.png')));
-  tray.on('click', openSettings);
+  tray.on('click', () => openSettings());
   refreshTray();
 }
 
@@ -207,8 +260,8 @@ function applyAutostart() {
 
 // --- Окно настроек ---
 
-function openSettings() {
-  if (settings) { if (settings.isMinimized()) settings.restore(); settings.show(); settings.focus(); return; }
+function openSettings(focus = '') {
+  if (settings) { if (settings.isMinimized()) settings.restore(); settings.show(); settings.focus(); settings.webContents.send('focus', focus); return; }
   settings = new BrowserWindow({
     width: 860, height: 760, minWidth: 620, minHeight: 520, title: 'Desk Buddies', backgroundColor: '#f3ecdf', autoHideMenuBar: true, show: false,
     icon: path.join(ASSETS, 'icon.png'),
@@ -227,7 +280,7 @@ function openSettings() {
   };
   settings.on('minimize', () => { settings.hide(); toTray(); });
   settings.on('closed', () => { world.friendlyWindows.delete(hwnd); settings = null; toTray(); });
-  settings.once('ready-to-show', () => settings.show());
+  settings.once('ready-to-show', () => { settings.show(); settings.webContents.send('focus', focus); });
   settings.loadFile(path.join(__dirname, '../settings/settings.html'));
   store.save({ welcomed: true });
 }
@@ -266,9 +319,21 @@ handle('size', (v) => {
   for (const p of world.pets) p.setUserSize(store.data.size);
   world.requestScan(300);
 });
+handle('ghost', (v) => {
+  store.save({ ghost: Math.max(10, Math.min(100, Math.round(Number(v) || 30))) });
+  world.ghost = store.data.ghost / 100;
+});
+handle('say', (text) => {
+  const clean = cleanText(text);
+  if (!clean) return;
+  if (!friendProfile) throw new Error('Друга сейчас нет в сети, сообщение не дойдёт.');
+  sendEmote('say', clean);
+});
+handle('emote', (name) => { if (friendProfile && Object.hasOwn(EMOTES, name) && name !== 'say') sendEmote(name); });
 handle('toggle', ({ key, value }) => {
   if (key === 'autostart') { setAutostart(Boolean(value)); return; }
   if (key === 'shown') { showPets(Boolean(value)); return; }
+  if (key === 'shareAway') { store.save({ shareAway: Boolean(value) }); link.setMe(myProfile()); pushStatus(); return; }
   if (key !== 'catchMouse') return;
   store.save({ catchMouse: Boolean(value) });
   world.catchMouse = store.data.catchMouse;
@@ -323,7 +388,7 @@ function writeDebug() {
     at: Date.now(), scans: world.scans, scanMs: world.scanMs, appears: world.appears || 0, paused: world.paused, menu: trayMenu().items.map((i) => (i.type === 'separator' ? '-' : `${i.type === 'checkbox' ? (i.checked ? '[x] ' : '[ ] ') : ''}${i.label}`)),
     screens: world.screens.map((s) => ({ rect: s.rect, work: s.work, scale: s.scale, fullscreen: s.fullscreen, scanned: Boolean(s.grid) })), explorer: world.explorer, servers,
     friend: friendProfile,
-    ghost: world.ghost, mover: world.mover.alive, pets: world.pets.map((p) => ({ who: p.who, mode: p.mode, act: p.act, alpha: p.alpha, share: p.share, doubt: p.doubt, stride: p.stride, pos: p.pos, size: p.size, base: p.base, corner: p.corner, crowded: p.crowded, caps: p.caps, wears: p.wears, hwnd: p.hwnd, visible: p.win.isVisible(), rect: native.frame(p.hwnd) })),
+    idle: world.idle, away, calm: world.calm, napping: world.napping, ghost: world.ghost, mover: world.mover.alive, pets: world.pets.map((p) => ({ who: p.who, mode: p.mode, act: p.act, alpha: p.alpha, snooze: p.snooze, dir: p.dir, share: p.share, doubt: p.doubt, stride: p.stride, pos: p.pos, size: p.size, base: p.base, corner: p.corner, crowded: p.crowded, caps: p.caps, wears: p.wears, hwnd: p.hwnd, visible: p.win.isVisible(), rect: native.frame(p.hwnd) })),
   };
   fs.writeFile(`${debugFile}.tmp`, JSON.stringify(data), () => fs.rename(`${debugFile}.tmp`, debugFile, () => {}));
 }

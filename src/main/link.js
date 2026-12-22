@@ -113,8 +113,8 @@ class Link extends EventEmitter {
     this.broadcast({ t: 'state', me });
   }
 
-  sendEvent(name) {
-    this.broadcast({ t: 'event', name });
+  sendEvent(name, text) {
+    this.broadcast({ t: 'event', name, ...(text ? { text } : {}) });
   }
 
   beat() {
@@ -166,7 +166,7 @@ class Link extends EventEmitter {
       this.peer.me = cleanProfile(msg.me);
       if (JSON.stringify(this.peer.me) !== before) this.emit('friend', this.peer.me);
     }
-    if (msg.t === 'event' && this.peer.me) this.emit('event', String(msg.name).slice(0, 20));
+    if (msg.t === 'event' && this.peer.me) this.emit('event', String(msg.name).slice(0, 20), cleanText(msg.text));
     if (msg.t === 'need') this.sendFile(String(msg.hash), Array.isArray(msg.parts) ? msg.parts : null);
   }
 
@@ -233,13 +233,17 @@ class Link extends EventEmitter {
   }
 }
 
+/** Короткое сообщение: одна строка, не длиннее 80 знаков. */
+const cleanText = (t) => (typeof t === 'string' ? [...t.replace(/[\s\p{C}]+/gu, ' ').trim()].slice(0, 80).join('') : '');
+
 /** Данные друга приходят по сети, поэтому берём только то, что ожидаем. */
 function cleanProfile(p) {
   const out = { name: String(p.name || '').slice(0, 24), model: String(p.model || 'Cat').slice(0, 40) };
   if (p.custom && /^[0-9a-f]{64}$/.test(p.custom.hash) && (p.custom.type === 'glb' || p.custom.type === 'png')) {
     out.custom = { hash: p.custom.hash, type: p.custom.type, size: Math.max(0, Math.min(Number(p.custom.size) || 0, MAX_FILE + 1)) };
   }
+  if (p.away) out.away = true;
   return out;
 }
 
-module.exports = { Link, cleanProfile, MAX_FILE, CHUNK };
+module.exports = { Link, cleanProfile, cleanText, MAX_FILE, CHUNK };

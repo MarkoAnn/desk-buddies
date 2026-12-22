@@ -108,7 +108,7 @@ class Body {
   sync() {
     const s = {
       act: this.act, dir: this.dir, size: this.size / this.base, visible: this.visible, name: this.name,
-      alpha: this.alpha, fade: this.fade, pace: this.pace, snap: this.snap,
+      alpha: this.alpha, fade: this.fade, pace: this.pace, snap: this.snap, slow: this.snooze && this.act === 'sleep',
     };
     const key = JSON.stringify(s);
     if (key === this.sent) return;

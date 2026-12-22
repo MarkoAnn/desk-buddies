@@ -13,7 +13,7 @@ async function call(ch, data) {
 
 function friendLine(s) {
   if (!s.code) return 'Создай код и отправь другу. Он вставит его у себя, и вы увидите друг друга.';
-  if (s.friend) return `${s.friend.name || 'Друг'} сейчас в сети.`;
+  if (s.friend) return `${s.friend.name || 'Друг'} ${s.friend.away ? 'в сети, но сейчас не за компьютером.' : 'сейчас в сети.'}`;
   if (!s.servers.up) return 'Подключаюсь к интернету…';
   return 'Друга пока нет в сети. Код у вас должен быть одинаковый.';
 }
@@ -43,6 +43,12 @@ function cell({ title, img, pressed, onPick, onForget }) {
   return wrap;
 }
 
+const TOGGLES = ['autostart', 'catchMouse', 'shown', 'shareAway'];
+function sliders() {
+  $('size-text').textContent = $('size').value;
+  $('ghost-text').textContent = `${$('ghost').value}%`;
+}
+
 let gridKey = '';
 function render(s) {
   status = s;
@@ -50,13 +56,13 @@ function render(s) {
   $('friend-line').textContent = friendLine(s);
   $('no-code').hidden = Boolean(s.code);
   $('has-code').hidden = !s.code;
+  $('talk').hidden = !s.friend;
   $('code').textContent = s.code || '';
   if (document.activeElement !== $('name')) $('name').value = s.name;
   if (document.activeElement !== $('size')) $('size').value = s.size;
-  $('size-text').textContent = `${$('size').value} точек`;
-  $('autostart').checked = s.autostart;
-  $('catchMouse').checked = s.catchMouse;
-  $('shown').checked = s.shown;
+  if (document.activeElement !== $('ghost')) $('ghost').value = s.ghost;
+  sliders();
+  for (const key of TOGGLES) $(key).checked = s[key];
   $('version').textContent = s.version;
 
   const worn = s.custom ? s.custom.hash : s.model;
@@ -78,9 +84,10 @@ $('leave').onclick = () => call('code:leave');
 $('join').onsubmit = async (e) => { e.preventDefault(); const r = await call('code:join', $('join-code').value); if (!r.error) $('join-code').value = ''; };
 let nameTimer = 0;
 $('name').oninput = () => { clearTimeout(nameTimer); nameTimer = setTimeout(() => call('name', $('name').value), 500); };
-$('size').oninput = () => { $('size-text').textContent = `${$('size').value} точек`; };
+$('size').oninput = sliders;
+$('ghost').oninput = () => { sliders(); call('ghost', $('ghost').value); };
 $('size').onchange = () => call('size', $('size').value);
-for (const key of ['autostart', 'catchMouse', 'shown']) $(key).onchange = (e) => call('toggle', { key, value: e.target.checked });
+for (const key of TOGGLES) $(key).onchange = (e) => call('toggle', { key, value: e.target.checked });
 $('import').onclick = async () => {
   const r = await call('import');
   if (!r.item) return;
@@ -96,6 +103,23 @@ $('import').onclick = async () => {
     $('note').textContent = `Не получилось открыть эту модель: ${e.message}`;
   }
 };
+
+let saidTimer = 0;
+function said(text) {
+  $('said').textContent = text;
+  clearTimeout(saidTimer);
+  saidTimer = setTimeout(() => { $('said').textContent = ''; }, 3000);
+}
+$('say-form').onsubmit = async (e) => {
+  e.preventDefault();
+  if (!$('say').value.trim()) return;
+  const r = await call('say', $('say').value);
+  if (r.error) return;
+  $('say').value = '';
+  said('Отправлено: слова появятся над твоим персонажем.');
+};
+for (const b of document.querySelectorAll('[data-emote]')) b.onclick = async () => { await call('emote', b.dataset.emote); said('Отправлено.'); };
+app.onFocus((id) => { if (id === 'say' && !$('talk').hidden) $('say').focus(); });
 
 app.onStatus(render);
 app.call('get').then((r) => r.status && render(r.status));

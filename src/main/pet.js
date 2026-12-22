@@ -29,6 +29,9 @@ class Pet extends Body {
     this.places = new Map(); // любимые места в окнах, чтобы возвращаться на них
     this.share = 0;
     this.tug = 0;
+    this.snooze = false; // человек отошёл
+    this.after = null; // чем заняться после текущего
+    this.loudUntil = 0;
   }
 
   /** own: скорость, при которой ступни не скользят (ростов в секунду), 0 у безногих. Коротконогие семенят быстрее. */
@@ -55,6 +58,9 @@ class Pet extends Body {
     this.pace = 1;
     this.setMode('rest', act);
     this.until = now + sec * 1000;
+    const { pending } = this;
+    this.pending = null;
+    if (pending && Date.now() - pending.at < 600000) this.tell(pending.text, pending.ms);
   }
 
   // --- Появление и исчезновение ---
@@ -99,7 +105,8 @@ class Pet extends Body {
   /** Попрощаться и уйти не спеша: друг выключил компьютер. */
   depart(world) {
     if (!this.visible || this.leaving) return;
-    if (this.mode !== 'rest' || this.alpha < 0.5) { this.vanish(); return; }
+    if (!['rest', 'walk'].includes(this.mode) || this.alpha < 0.5) { this.vanish(); return; }
+    if (this.mode === 'walk') { this.done = null; this.freeze(); }
     this.leaving = true;
     this.say('пока!', 1400);
     this.rest(world.now, 'wave', 9);
@@ -436,6 +443,7 @@ class Pet extends Body {
 
   /** Насколько видимым быть в точке (x, y): над чистым местом обычный, над текстом полупрозрачный. */
   seen(world, x, y, share = null) {
+    if (world.ghost > 0.97) return 1; // прозрачность выключена в настройках
     const g = world.screenAt(x, y - 1).grid;
     const s = share !== null ? share : g ? space.cover(g, x, y, this.width * 0.85, this.size * 0.95) : 0;
     let alpha = 1 - (1 - world.ghost) * ramp(s, 0.03, 0.2);
@@ -447,7 +455,7 @@ class Pet extends Body {
 
   veil(world) {
     if (this.mode === 'slip') return;
-    if (this.mode === 'drag' || this.mode === 'fly') { this.fadeTo(1, 160); return; }
+    if (this.mode === 'drag' || this.mode === 'fly' || world.now < this.loudUntil) { this.fadeTo(1, 160); return; }
     // Пока окно тащат, снимок устарел: верим последнему, что видели.
     if (!this.attach || world.windowMovedAt < world.scanAt) {
       const g = world.gridFor(this);
@@ -463,9 +471,13 @@ class Pet extends Body {
     const under = world.windowAt(this.pos.x, this.pos.y - this.size / 2);
     if (under === this.under) return;
     this.under = under;
-    this.doubt = Date.now();
     this.badSince = 0;
     world.requestScan(70);
+    // В этом окне мы уже сидели ровно здесь, и место было свободно: не моргаем, снимок всё равно проверит.
+    const w = world.windows.find((v) => v.hwnd === under);
+    const p = w && this.places.get(under);
+    const same = p && Math.abs((p.right ? w.right : w.left) + p.dx - this.pos.x) < 8 && Math.abs((p.low ? w.bottom : w.top) + p.dy - this.pos.y) < 8;
+    this.doubt = same ? 0 : Date.now();
   }
 
   // --- Взгляд ---
@@ -494,6 +506,8 @@ class Pet extends Body {
   next(world) {
     const { now } = world;
     if (this.act === 'pulled' || this.act === 'flop') { this.rest(now, 'idle', rand(1.2, 2.5)); return; }
+    if (this.snooze) { this.rest(now, 'sleep', rand(40, 80)); return; }
+    if (this.after) { const act = this.after; this.after = null; this.rest(now, act, rand(14, 30)); return; }
     if (this.corner) {
       const act = pick(['work', 'work', 'look', 'sit', 'eat', 'idle', 'happy']);
       this.rest(now, act, act === 'sit' ? rand(8, 20) : rand(3, 7));
@@ -663,8 +677,24 @@ class Pet extends Body {
     world.wake();
   }
 
-  greet(now, act = 'wave') {
-    if (this.mode === 'rest' && this.act !== 'pulled' && this.act !== 'flop') this.rest(now, act, 3);
+  greet(now, act = 'wave', sec = 3) {
+    if (this.mode === 'rest' && this.act !== 'pulled' && this.act !== 'flop') this.rest(now, act, sec);
+  }
+
+  /** Сказать то, что важно заметить: на это время становимся видимыми, даже если стоим над текстом. */
+  tell(text, ms) {
+    if (!this.visible || this.mode === 'slip') { this.pending = { text, ms, at: Date.now() }; return; } // скажет, как только появится
+    this.loudUntil = Date.now() + ms;
+    if (this.mode !== 'slip') this.fadeTo(1, 160);
+    this.send('say', { text, ms });
+  }
+
+  /** Человек отошёл от компьютера: персонаж засыпает и просыпается, когда тот вернётся. */
+  doze(on) {
+    if (on === this.snooze) return;
+    this.snooze = on;
+    this.after = null;
+    if (this.mode === 'rest' && this.act !== 'pulled' && this.act !== 'flop') this.rest(Date.now(), on ? 'sleep' : 'wave', on ? 60 : 2.5);
   }
 }
 

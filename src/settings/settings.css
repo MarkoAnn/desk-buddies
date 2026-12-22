@@ -27,6 +27,13 @@ input:not([type=range], [type=checkbox]) { border: 1px solid var(--line); backgr
 #join-code { width: 232px; }
 code { font: 600 14px/1 "Cascadia Mono", Consolas, monospace; padding: 11px 12px; background: #fff; border: 1px dashed var(--line); border-radius: 9px; user-select: all; }
 
+.talk { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding-top: 14px; border-top: 1px solid #b9cc9c; }
+#say-form { display: flex; gap: 8px; flex: 1 1 280px; }
+#say { flex: 1; }
+.emotes { display: flex; flex-wrap: wrap; gap: 8px; }
+.friend .said { flex: 1 1 100%; font-size: 13px; margin: 0; }
+.said:empty { display: none; }
+
 .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
 .note { margin: 0 0 12px; color: var(--berry); }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 10px; }
@@ -42,6 +49,8 @@ code { font: 600 14px/1 "Cascadia Mono", Consolas, monospace; padding: 11px 12px
 .options label { display: grid; gap: 6px; align-content: start; }
 .options .check { grid-template-columns: auto 1fr; gap: 10px; cursor: pointer; }
 .check input { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--moss-deep); }
+.slider { display: grid; grid-template-columns: 1fr 3.4em; align-items: center; gap: 10px; min-height: 37px; }
+.slider output { text-align: right; font-variant-numeric: tabular-nums; color: var(--soft); }
 small { display: block; color: var(--soft); font-size: 13px; }
 input[type=range] { accent-color: var(--moss-deep); width: 100%; }
 footer { color: var(--soft); font-size: 13px; max-width: 75ch; }

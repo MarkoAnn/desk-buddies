@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const DEFAULTS = { name: '', model: 'Cat', custom: null, size: 190, code: null, autostart: true, catchMouse: true, shown: true, trayHint: false, library: [], welcomed: false };
+const DEFAULTS = { name: '', model: 'Cat', custom: null, size: 190, ghost: 30, shareAway: true, code: null, autostart: true, catchMouse: true, shown: true, trayHint: false, library: [], welcomed: false };
 const MAX_LOCAL = 60 * 1024 * 1024;
 
 class Store {
@@ -14,13 +14,17 @@ class Store {
     this.models = path.join(dir, 'models');
     fs.mkdirSync(this.models, { recursive: true });
     this.data = { ...DEFAULTS };
-    try { Object.assign(this.data, JSON.parse(fs.readFileSync(this.file, 'utf8'))); } catch { /* первый запуск */ }
+    // Если компьютер выключился посреди записи и файл испорчен, берём предыдущую копию.
+    for (const file of [this.file, `${this.file}.bak`]) {
+      try { Object.assign(this.data, JSON.parse(fs.readFileSync(file, 'utf8'))); break; } catch { /* первый запуск или файл повреждён */ }
+    }
   }
 
   save(patch) {
     Object.assign(this.data, patch);
     const tmp = `${this.file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2));
+    try { JSON.parse(fs.readFileSync(this.file, 'utf8')); fs.copyFileSync(this.file, `${this.file}.bak`); } catch { /* копируем только целый файл */ }
     fs.renameSync(tmp, this.file);
   }
 

@@ -9,6 +9,7 @@
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
   #bubble, #name { position: absolute; left: 50%; font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif; white-space: nowrap; pointer-events: none; }
   #bubble { padding: 3px 9px; border-radius: 11px; background: #fffdf8; color: #4b3b55; box-shadow: 0 1px 5px #3b2a4a40; font-size: 13px; font-weight: 600; opacity: 0; transform: translate(-50%, 4px) scale(.85); transition: opacity .18s, transform .18s; }
+  #bubble.long { white-space: normal; width: max-content; max-width: 88%; padding: 6px 12px; line-height: 1.3; text-align: center; overflow-wrap: anywhere; }
   #bubble.on { opacity: 1; transform: translate(-50%, 0) scale(1); }
   #name { bottom: 1px; padding: 1px 7px; border-radius: 8px; background: #3b2a4acc; color: #fff; font-size: 11px; opacity: 0; transform: translateX(-50%); transition: opacity .15s; }
   #name.on { opacity: 1; }

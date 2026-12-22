@@ -109,6 +109,7 @@ let bubbleTimer = 0;
 api.onSay(({ text, ms }) => {
   clearTimeout(bubbleTimer);
   bubble.textContent = text;
+  bubble.classList.toggle('long', text.length > 24);
   bubble.classList.add('on');
   bubbleTimer = setTimeout(() => bubble.classList.remove('on'), ms || 2200);
 });
@@ -166,22 +167,24 @@ const LOOKS = new Set(['idle', 'sit', 'work', 'wave']);
 function pause() {
   if (doll && doll.awake) return 4;
   if (AIR.has(state.act) || state.act === 'walk' || state.act === 'crouch' || fade.t < 1 || Math.abs(shown.yawSpeed) > 0.05 || (gaze && gaze.busy)) return 9;
-  return CALM.has(state.act) ? 40 : 30;
+  return state.slow ? 66 : CALM.has(state.act) ? 40 : 30;
 }
 
 let last = performance.now();
 let zzz = 0;
 let blank = false;
+let frozen = false; // компьютер заблокирован: рисовать не для кого
+api.onFreeze((v) => { frozen = v; });
 function frame(now) {
   requestAnimationFrame(frame);
-  if (now - last < pause()) return;
+  if (frozen || now - last < pause()) return;
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
 
   if (fade.t < 1) {
     fade.t = Math.min(1, fade.t + (dt * 1000) / fade.ms);
     shown.alpha = fade.from + (fade.to - fade.from) * fade.t * fade.t * (3 - 2 * fade.t);
-    canvas.style.opacity = nameTag.style.opacity = shown.alpha.toFixed(3);
+    canvas.style.opacity = shown.alpha.toFixed(3);
   }
   if (shown.alpha < 0.004) {
     if (!blank) { blank = true; renderer.clear(); if (hover) api.hover(false); hover = false; }
@@ -216,10 +219,11 @@ function frame(now) {
   readProbe();
 
   const headY = (FOOT + Math.min(k * 1.12, TALL - FOOT - 0.16)) / TALL;
-  bubble.style.bottom = `${headY * 100}%`;
+  // Длинному сообщению над головой может не хватить места, тогда опускаем его пониже.
+  bubble.style.bottom = `${Math.round(Math.min(headY * innerHeight, innerHeight - bubble.offsetHeight - 3))}px`;
   if (state.act === 'sleep' && state.alpha > 0.6) {
     zzz += dt;
-    if (zzz > 6) { zzz = 0; bubble.textContent = 'z z z'; bubble.classList.add('on'); clearTimeout(bubbleTimer); bubbleTimer = setTimeout(() => bubble.classList.remove('on'), 2400); }
+    if (zzz > 6) { zzz = 0; bubble.textContent = 'z z z'; bubble.classList.remove('long'); bubble.classList.add('on'); clearTimeout(bubbleTimer); bubbleTimer = setTimeout(() => bubble.classList.remove('on'), 2400); }
   } else zzz = 3;
 }
 requestAnimationFrame(frame);

@@ -5,9 +5,12 @@ const { Worker } = require('node:worker_threads');
 const native = require('./native');
 const space = require('./space');
 const { Mover } = require('./mover');
+const { Duo } = require('./duo');
 
 const SHRINK = 4;
 const SCAN_EVERY = 2500;
+const SCAN_CALM = 6000; // на экране ничего не меняется
+const SCAN_IDLE = 12000; // за компьютером никого нет
 const EXPLORER = 'CabinetWClass';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const inside = (r, x, y) => x >= r.left && x < r.right && y >= r.top && y < r.bottom;
@@ -33,6 +36,10 @@ class World {
     this.mover = new Mover();
     this.ghost = 0.3; // видимость персонажа над текстом
     this.front = 0; // окно на переднем плане
+    this.idle = 0; // сколько секунд никто не трогает мышь и клавиатуру
+    this.calm = 0; // сколько снимков подряд ничего не менялось
+    this.napping = false; // компьютер заблокирован или спит
+    this.duo = new Duo();
     this.lookScreens();
   }
 
@@ -40,11 +47,34 @@ class World {
     this.running = true;
     this.mover.start();
     this.stopFront = native.onForeground(() => this.glance());
-    this.worker = new Worker(path.join(__dirname, 'scan-worker.js').replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep));
-    this.worker.on('error', (e) => { console.error('снимок экрана:', e); this.worker = null; });
-    this.lookTimer = setInterval(() => this.look(), 120);
+    this.startScanner();
+    this.lookTimer = setInterval(() => { try { this.look(); } catch (e) { console.error('окна:', e); } }, 120);
     this.look();
     this.loop();
+  }
+
+  /** Поток, который смотрит на экран. Если он упадёт, через секунду запускаем заново. */
+  startScanner() {
+    const worker = new Worker(path.join(__dirname, 'scan-worker.js').replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep));
+    worker.on('error', (e) => console.error('снимок экрана:', e));
+    worker.once('exit', () => {
+      this.worker = null;
+      if (this.running) setTimeout(() => { if (this.running && !this.worker) this.startScanner(); }, 1000);
+    });
+    this.worker = worker;
+  }
+
+  /** Компьютер заблокировали или усыпили: ничего не считаем и не рисуем, пока человек не вернётся. */
+  nap(on) {
+    if (on === this.napping) return;
+    this.napping = on;
+    for (const p of this.pets) p.send('freeze', on);
+    if (on) return;
+    this.mark = '';
+    this.calm = 0;
+    for (const p of this.pets) if (p.visible) p.resize();
+    this.requestScan(600);
+    this.wake();
   }
 
   async stop() {
@@ -91,7 +121,7 @@ class World {
   // --- Кадры ---
 
   loop() {
-    if (!this.running) return;
+    if (!this.running || this.napping) return;
     this.now = Date.now();
     const c = native.cursor();
     if (c.x !== this.cursor.x || c.y !== this.cursor.y) this.cursorAt = this.now;
@@ -120,6 +150,8 @@ class World {
 
   /** На переднем плане другое окно: сразу смотрим, не закрыли ли персонажи что-то важное. */
   glance() {
+    if (!this.running || this.napping) return;
+    this.calm = 0;
     this.windows = native.listWindows(this.ownPids, this.friendlyWindows);
     this.front = native.GetForegroundWindow();
     for (const p of this.pets) p.glance(this);
@@ -128,18 +160,20 @@ class World {
 
   /** Какие окна открыты и не идёт ли где-то что-то на весь экран. */
   look() {
+    if (this.napping) return;
     // Пока окно тащат, не отвлекаемся на долгие проверки: важнее успевать за ним.
     if (Date.now() - this.windowMovedAt < 160 && Date.now() - this.lookedAt < 700) return;
     this.lookedAt = Date.now();
     if (Date.now() - this.screensAt > 1000) this.lookScreens();
     const windows = native.listWindows(this.ownPids, this.friendlyWindows);
     const mark = windows.map((w) => `${w.hwnd}:${w.left},${w.top},${w.right},${w.bottom}`).join('|');
-    if (mark !== this.mark) { this.mark = mark; this.requestScan(350); }
+    if (mark !== this.mark) { this.mark = mark; this.calm = 0; this.requestScan(350); }
     this.windows = windows;
     this.front = native.GetForegroundWindow();
     for (const p of this.pets) p.glance(this);
     this.lookFullscreen(windows);
     this.lookExplorer(windows);
+    if (!this.explorer) this.duo.tick(this);
     if (Date.now() >= this.nextScan && !this.scanning && Date.now() - this.windowMovedAt > 250 && this.screens.some((s) => !s.fullscreen)) this.scan();
   }
 
@@ -196,7 +230,8 @@ class World {
   async scan() {
     if (!this.worker) return;
     this.scanning = true;
-    this.nextScan = Date.now() + SCAN_EVERY;
+    this.nextScan = Date.now() + (this.idle > 90 ? SCAN_IDLE : this.calm > 4 ? SCAN_CALM : SCAN_EVERY);
+    let same = true;
     const began = Date.now();
     const shown = this.pets.filter((p) => p.visible);
     try {
@@ -212,10 +247,16 @@ class World {
         const windows = native.listWindows(this.ownPids, this.friendlyWindows);
         const res = await this.shoot({ x: m.left, y: m.top, w, h, sw, sh });
         if (!res || !res.lum) continue;
-        s.grid = space.buildGrid({ lum: res.lum, sw, sh, shrink: SHRINK, origin: { x: m.left, y: m.top }, windows, work: s.work });
         ms += res.ms;
+        const mark = windows.map((v) => `${v.hwnd}:${v.left},${v.top},${v.right},${v.bottom}`).join('|');
+        if (s.grid && s.seenMark === mark && s.seen && Buffer.compare(s.seen, res.lum) === 0) continue; // ни одна точка не изменилась
+        same = false;
+        s.seen = res.lum;
+        s.seenMark = mark;
+        s.grid = space.buildGrid({ lum: res.lum, sw, sh, shrink: SHRINK, origin: { x: m.left, y: m.top }, windows, work: s.work });
       }
       this.scans++;
+      this.calm = same ? this.calm + 1 : 0;
       this.scanMs = ms;
     } finally {
       for (const p of shown) if (!p.win.isDestroyed()) native.hideFromCapture(p.hwnd, false);
