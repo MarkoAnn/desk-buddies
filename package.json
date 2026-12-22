@@ -1,0 +1,83 @@
+{
+  "name": "sosediki",
+  "productName": "Sosediki",
+  "version": "1.1.0",
+  "description": "Маленькие друзья на рабочем столе",
+  "main": "src/main/main.js",
+  "private": true,
+  "scripts": {
+    "bundle": "node scripts/bundle.js",
+    "start": "npm run bundle && electron .",
+    "test": "node --test --test-force-exit \"test/*.test.js\"",
+    "dist": "npm run bundle && electron-builder --win nsis"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "koffi": "^3.5.1",
+    "mqtt": "^5.18.1"
+  },
+  "devDependencies": {
+    "aedes": "^2.1.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "three": "^0.188.0"
+  },
+  "author": "MarkoAnn",
+  "build": {
+    "appId": "local.sosediki.app",
+    "productName": "Sosediki",
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "files": [
+      "src/**",
+      "build/**",
+      "assets/**",
+      "package.json",
+      "!src/settings/settings.js",
+      "!src/pet/pet.js",
+      "!src/pet/actor.js"
+    ],
+    "asarUnpack": [
+      "src/main/scan-worker.js",
+      "node_modules/koffi/**",
+      "node_modules/@koromix/**"
+    ],
+    "electronLanguages": [
+      "ru",
+      "en-US"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "assets/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "Sosediki-Setup.${ext}",
+      "shortcutName": "Соседики",
+      "createDesktopShortcut": true,
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "MarkoAnn",
+        "repo": "sosediki"
+      }
+    ]
+  },
+  "homepage": "https://github.com/MarkoAnn/sosediki",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MarkoAnn/sosediki.git"
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "^7.8.6"
+    }
+  }
+}

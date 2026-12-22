@@ -1,0 +1,81 @@
+'use strict';
+// Настройки и свои модели. Всё лежит в папке программы в профиле пользователя.
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const DEFAULTS = { name: '', model: 'Cat', custom: null, size: 190, code: null, autostart: true, catchMouse: true, shown: true, trayHint: false, library: [], welcomed: false };
+const MAX_LOCAL = 60 * 1024 * 1024;
+
+class Store {
+  constructor(dir) {
+    this.dir = dir;
+    this.file = path.join(dir, 'settings.json');
+    this.models = path.join(dir, 'models');
+    fs.mkdirSync(this.models, { recursive: true });
+    this.data = { ...DEFAULTS };
+    try { Object.assign(this.data, JSON.parse(fs.readFileSync(this.file, 'utf8'))); } catch { /* первый запуск */ }
+  }
+
+  save(patch) {
+    Object.assign(this.data, patch);
+    const tmp = `${this.file}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2));
+    fs.renameSync(tmp, this.file);
+  }
+
+  modelPath(hash, type) { return path.join(this.models, `${hash}.${type}`); }
+
+  readModel(hash) {
+    for (const type of ['glb', 'png']) {
+      const p = this.modelPath(hash, type);
+      if (fs.existsSync(p)) return { bytes: fs.readFileSync(p), type };
+    }
+    return null;
+  }
+
+  writeModel(hash, bytes) {
+    const type = sniff(bytes);
+    if (!type) return null;
+    fs.writeFileSync(this.modelPath(hash, type), bytes);
+    return type;
+  }
+
+  importFile(file) {
+    if (fs.statSync(file).size > MAX_LOCAL) throw new Error('Файл больше 60 МБ. Найди версию модели полегче.');
+    const bytes = fs.readFileSync(file);
+    const type = sniff(bytes);
+    if (!type) throw new Error('Подходят только модели GLB и картинки PNG.');
+    if (type === 'glb') checkGlb(bytes);
+    const hash = crypto.createHash('sha256').update(bytes).digest('hex');
+    this.writeModel(hash, bytes);
+    const item = { hash, type, size: bytes.length, title: path.basename(file, path.extname(file)).slice(0, 40) };
+    if (!this.data.library.some((x) => x.hash === hash)) this.save({ library: [...this.data.library, item] });
+    return item;
+  }
+
+  forget(hash) {
+    const item = this.data.library.find((x) => x.hash === hash);
+    if (!item) return;
+    const patch = { library: this.data.library.filter((x) => x.hash !== hash) };
+    if (this.data.custom && this.data.custom.hash === hash) patch.custom = null;
+    this.save(patch);
+    fs.rmSync(this.modelPath(hash, item.type), { force: true });
+  }
+}
+
+function sniff(b) {
+  if (b.length > 20 && b.toString('latin1', 0, 4) === 'glTF') return 'glb';
+  if (b.length > 8 && b.readUInt32BE(0) === 0x89504e47) return 'png';
+  return null;
+}
+
+function checkGlb(b) {
+  let json;
+  try { json = JSON.parse(b.toString('utf8', 20, 20 + b.readUInt32LE(12))); } catch { throw new Error('Этот файл GLB повреждён.'); }
+  const packed = (json.extensionsRequired || []).filter((e) => /draco|meshopt|basisu/i.test(e));
+  if (packed.length) throw new Error('Эта модель сжата особым способом. Скачай её без сжатия (без Draco).');
+  if (!(json.meshes || []).length) throw new Error('В этом файле нет самой модели.');
+}
+
+module.exports = { Store, sniff };

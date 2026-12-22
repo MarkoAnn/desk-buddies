@@ -1,0 +1,329 @@
+'use strict';
+const path = require('node:path');
+const fs = require('node:fs');
+const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, nativeImage, screen, clipboard, powerMonitor } = require('electron');
+
+const arg = (name) => { const a = process.argv.find((x) => x.startsWith(`--${name}=`)); return a ? a.slice(name.length + 3) : null; };
+const profile = arg('profile-dir'); // отдельный профиль нужен, чтобы запустить две копии для проверки
+if (profile) app.setPath('userData', path.resolve(profile));
+if (!app.requestSingleInstanceLock()) app.exit(0);
+
+const { World } = require('./world');
+const { Pet } = require('./pet');
+const { Link } = require('./link');
+const { Store } = require('./store');
+const { Updates } = require('./updates');
+const { createCode, normalizeCode } = require('./secret');
+const native = require('./native');
+const roster = require('./roster');
+
+const ASSETS = path.join(__dirname, '../../assets');
+const debugFile = arg('debug-file');
+const brokers = arg('brokers');
+
+let store; let world; let updates; let link; let me; let friend; let tray; let settings;
+let friendProfile = null; let servers = { up: 0, total: 0 }; let quitting = false;
+
+app.on('second-instance', () => openSettings());
+app.on('window-all-closed', () => { /* живём возле часов */ });
+
+app.whenReady().then(async () => {
+  store = new Store(app.getPath('userData'));
+  world = new World();
+  world.catchMouse = store.data.catchMouse;
+  world.paused = !store.data.shown;
+  updates = new Updates({ onChange: refreshTray, beforeInstall: goodbye });
+
+  me = new Pet('me');
+  me.name = store.data.name;
+  me.wanted = true;
+  world.pets.push(me);
+  me.setUserSize(store.data.size);
+  await me.setModel(...ownModel());
+  world.start();
+
+  link = new Link({ readFile: (hash) => { const m = store.readModel(hash); return m && m.bytes; }, brokers: brokers ? brokers.split(',') : undefined });
+  link.on('friend', onFriend);
+  link.on('event', (name) => { if (name === 'wave' && friend) { friend.greet(Date.now()); friend.say('привет!'); } });
+  link.on('file', async (hash, bytes) => { if (store.writeModel(hash, bytes)) await dressFriend(); });
+  link.on('progress', (p) => { if (friend) friend.say(`переодеваюсь… ${Math.round(p * 100)}%`, 4000); });
+  link.on('servers', (s) => { servers = s; pushStatus(); });
+  link.on('log', (m) => console.log('связь:', m));
+  if (store.data.code) link.start(store.data.code, myProfile());
+
+  makeTray();
+  applyAutostart();
+  for (const ev of ['display-metrics-changed', 'display-added', 'display-removed']) screen.on(ev, () => world.lookScreens());
+  powerMonitor.on('suspend', () => link.stop());
+  powerMonitor.on('resume', () => { if (store.data.code) link.start(store.data.code, myProfile()); });
+
+  if (!store.data.welcomed && !process.argv.includes('--no-welcome')) openSettings();
+  if (debugFile) setInterval(writeDebug, 250);
+  if (debugFile && arg('wander')) setInterval(() => { for (const p of world.pets) if (p.mode === 'rest') p.moveAfter = 0; }, Number(arg('wander')) * 1000);
+  if (debugFile && process.argv.includes('--test-update')) testUpdate();
+});
+
+app.on('before-quit', async (e) => {
+  if (quitting) return;
+  e.preventDefault();
+  await goodbye();
+  app.exit(0);
+});
+
+async function goodbye() {
+  if (quitting) return;
+  quitting = true;
+  if (link) await link.stopAndFlush(); // друг сразу увидит, что нас нет
+  if (world) await world.stop();
+  for (const p of world ? world.pets : []) p.destroy();
+}
+
+// --- Персонажи ---
+
+function builtin(id) {
+  const known = roster.some((r) => r.id === id) ? id : 'Cat';
+  return [fs.readFileSync(path.join(ASSETS, 'models', `${known}.glb`)), 'glb'];
+}
+
+function ownModel() {
+  const c = store.data.custom;
+  const m = c && store.readModel(c.hash);
+  return m ? [m.bytes, m.type] : builtin(store.data.model);
+}
+
+function myProfile() {
+  const { name, model, custom } = store.data;
+  return { name, model, ...(custom ? { custom: { hash: custom.hash, type: custom.type, size: custom.size } } : {}) };
+}
+
+async function onFriend(p) {
+  const came = p && !friendProfile;
+  friendProfile = p;
+  pushStatus();
+  if (!p) {
+    if (friend) { friend.wanted = false; friend.vanish(); }
+    return;
+  }
+  if (!friend) {
+    friend = new Pet('friend');
+    friend.setUserSize(store.data.size);
+    world.pets.push(friend);
+  }
+  friend.name = p.name || 'Друг';
+  friend.sync();
+  await dressFriend();
+  if (!friendProfile) return; // успел уйти, пока грузилась модель
+  friend.wanted = true;
+  world.refreshPets();
+  if (came) setTimeout(() => friend && friend.say('привет!'), 900);
+}
+
+async function dressFriend() {
+  if (!friend || !friendProfile) return;
+  const { custom, model } = friendProfile;
+  const key = custom ? custom.hash : model;
+  if (friend.wears === key) return;
+  const own = custom && store.readModel(custom.hash);
+  if (custom && !own) link.requestFile(custom.hash, custom.size);
+  friend.wears = own || !custom ? key : model;
+  await friend.setModel(...(own ? [own.bytes, own.type] : builtin(model)));
+}
+
+async function changeMe() {
+  await me.setModel(...ownModel());
+  link.setMe(myProfile());
+}
+
+const petOf = (e) => world.pets.find((p) => !p.win.isDestroyed() && p.win.webContents === e.sender);
+const onPet = (ch, fn) => ipcMain.on(ch, (e, data) => { const p = petOf(e); if (p) fn(p, data); });
+
+onPet('pet:ready', (p, d) => { p.caps = d.clips; p.ratio = Math.max(0.6, Math.min(1.25, Number(d.ratio) || 0.8)); world.requestScan(400); });
+onPet('pet:failed', (p, m) => {
+  console.error('модель не открылась:', m);
+  p.setModel(...builtin(p === me ? store.data.model : friendProfile ? friendProfile.model : 'Cat'));
+});
+onPet('pet:hover', (p, v) => p.setHover(Boolean(v)));
+onPet('pet:drag', (p, v) => { if (v) p.startDrag(world); else p.endDrag(world); });
+onPet('pet:poke', (p) => {
+  if (p === me) { p.greet(Date.now(), 'happy'); p.say(['♥', 'мур', 'хи-хи', '✿', 'ой!'][Math.floor(Math.random() * 5)]); return; }
+  me.greet(Date.now());
+  me.say('привет!');
+  link.sendEvent('wave');
+});
+onPet('pet:menu', (p) => {
+  Menu.buildFromTemplate([
+    { label: p === me ? 'Пересесть в другое место' : 'Пусть пересядет', click: () => p.relocate(world, true) },
+    { label: 'Настройки', click: openSettings },
+    { label: 'Спрятать персонажей', click: () => showPets(false) },
+  ]).popup();
+});
+
+// --- Значок возле часов ---
+
+function trayMenu() {
+  return Menu.buildFromTemplate([
+    { label: 'Настройки', click: openSettings },
+    { label: 'Запускать при старте Windows', type: 'checkbox', checked: store.data.autostart, click: (item) => setAutostart(item.checked) },
+    { label: updates.busy || 'Проверить обновления', enabled: !updates.busy, click: () => updates.check() },
+    { type: 'separator' },
+    { label: 'Закрыть', click: () => app.quit() },
+  ]);
+}
+
+function showPets(on) {
+  store.save({ shown: on });
+  world.paused = !on;
+  world.refreshPets();
+  pushStatus();
+  if (!on) hint('Персонажи спрятались', 'Вернуть их можно в настройках: нажми на значок возле часов.');
+}
+
+function setAutostart(on) {
+  store.save({ autostart: on });
+  applyAutostart();
+  pushStatus();
+}
+
+function hint(title, content) {
+  if (tray) tray.displayBalloon({ title, content, icon: nativeImage.createFromPath(path.join(ASSETS, 'icon.png')) });
+}
+
+function makeTray() {
+  tray = new Tray(nativeImage.createFromPath(path.join(ASSETS, 'tray.png')));
+  tray.on('click', openSettings);
+  refreshTray();
+}
+
+function refreshTray() {
+  if (!tray || tray.isDestroyed()) return;
+  tray.setToolTip(updates.busy || `Соседики${friendProfile ? ` · ${friendProfile.name || 'друг'} в сети` : ''}`);
+  tray.setContextMenu(trayMenu());
+}
+
+function applyAutostart() {
+  if (!app.isPackaged || profile) return; // во время разработки автозапуск не трогаем
+  app.setLoginItemSettings({ openAtLogin: store.data.autostart });
+}
+
+// --- Окно настроек ---
+
+function openSettings() {
+  if (settings) { if (settings.isMinimized()) settings.restore(); settings.show(); settings.focus(); return; }
+  settings = new BrowserWindow({
+    width: 860, height: 760, minWidth: 620, minHeight: 520, title: 'Соседики', backgroundColor: '#f3ecdf', autoHideMenuBar: true, show: false,
+    icon: path.join(ASSETS, 'icon.png'),
+    webPreferences: { preload: path.join(__dirname, '../settings/preload.js'), contextIsolation: true, sandbox: true },
+  });
+  settings.removeMenu();
+  settings.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  settings.webContents.on('will-navigate', (e) => e.preventDefault());
+  const hwnd = Number(settings.getNativeWindowHandle().readBigInt64LE());
+  world.friendlyWindows.add(hwnd);
+  // Свернуть или закрыть окно не значит выйти: программа остаётся возле часов.
+  const toTray = () => {
+    if (quitting || store.data.trayHint) return;
+    store.save({ trayHint: true });
+    hint('Соседики остались возле часов', 'Нажми на значок с котиком, чтобы снова открыть настройки.');
+  };
+  settings.on('minimize', () => { settings.hide(); toTray(); });
+  settings.on('closed', () => { world.friendlyWindows.delete(hwnd); settings = null; toTray(); });
+  settings.once('ready-to-show', () => settings.show());
+  settings.loadFile(path.join(__dirname, '../settings/settings.html'));
+  store.save({ welcomed: true });
+}
+
+function status() {
+  return { ...store.data, roster, friend: friendProfile, servers, version: app.getVersion() };
+}
+function pushStatus() {
+  if (settings) settings.webContents.send('status', status());
+  refreshTray();
+}
+
+const handle = (ch, fn) => ipcMain.handle(ch, async (e, data) => {
+  if (!settings || e.sender !== settings.webContents) return { error: 'нет доступа' };
+  try { return { ok: true, ...(await fn(data)) }; } catch (err) { return { error: err.message }; }
+});
+
+handle('get', () => ({ status: status() }));
+handle('choose', async ({ model, custom }) => {
+  if (custom) {
+    const item = store.data.library.find((x) => x.hash === custom);
+    if (!item) throw new Error('Эта модель не нашлась.');
+    store.save({ custom: item });
+  } else if (roster.some((r) => r.id === model)) store.save({ model, custom: null });
+  await changeMe();
+  pushStatus();
+});
+handle('name', (name) => {
+  store.save({ name: String(name).trim().slice(0, 24) });
+  me.name = store.data.name;
+  me.sync();
+  link.setMe(myProfile());
+});
+handle('size', (v) => {
+  store.save({ size: Math.max(90, Math.min(300, Math.round(Number(v) || 190))) });
+  for (const p of world.pets) p.setUserSize(store.data.size);
+  world.requestScan(300);
+});
+handle('toggle', ({ key, value }) => {
+  if (key === 'autostart') { setAutostart(Boolean(value)); return; }
+  if (key === 'shown') { showPets(Boolean(value)); return; }
+  if (key !== 'catchMouse') return;
+  store.save({ catchMouse: Boolean(value) });
+  world.catchMouse = store.data.catchMouse;
+  pushStatus();
+});
+handle('code:new', () => {
+  const code = createCode();
+  store.save({ code });
+  link.start(code, myProfile());
+  pushStatus();
+});
+handle('code:join', (text) => {
+  const code = normalizeCode(text);
+  if (!code) throw new Error('Код должен состоять из 20 букв и цифр. Проверь, всё ли скопировалось.');
+  store.save({ code });
+  link.start(code, myProfile());
+  pushStatus();
+});
+handle('code:copy', () => { clipboard.writeText(store.data.code || ''); });
+handle('code:leave', () => { store.save({ code: null }); link.stop(); pushStatus(); });
+handle('import', async () => {
+  const r = await dialog.showOpenDialog(settings, { title: 'Выбери модель', properties: ['openFile'], filters: [{ name: 'Модель GLB или рисунок PNG', extensions: ['glb', 'png'] }] });
+  if (r.canceled) return {};
+  const item = store.importFile(r.filePaths[0]);
+  return { item, bytes: store.readModel(item.hash).bytes };
+});
+handle('thumb:save', ({ hash, url }) => {
+  if (!store.data.library.some((x) => x.hash === hash) || !/^data:image\/png;base64,/.test(url)) return;
+  store.save({ library: store.data.library.map((x) => (x.hash === hash ? { ...x, thumb: url } : x)) });
+  pushStatus();
+});
+handle('forget', async (hash) => {
+  const worn = store.data.custom && store.data.custom.hash === hash;
+  store.forget(hash);
+  if (worn) await changeMe();
+  pushStatus();
+});
+
+// --- Проверка во время разработки ---
+
+async function testUpdate() {
+  try {
+    const v = await updates.find();
+    console.log('обновление: стоит', app.getVersion(), 'найдено', v || 'ничего новее');
+    if (v) console.log('обновление скачано и проверено:', (await updates.download()).map((f) => path.basename(f)).join());
+  } catch (e) { console.log('обновление, ошибка:', require('./updates').say(e), '|', String(e.message).slice(0, 300)); }
+}
+
+function writeDebug() {
+  if (settings && !settings.shot) { settings.shot = true; setTimeout(async () => fs.writeFileSync(`${debugFile}.settings.png`, (await settings.webContents.capturePage()).toPNG()), 2500); }
+  const data = {
+    at: Date.now(), scans: world.scans, scanMs: world.scanMs, appears: world.appears || 0, paused: world.paused, menu: trayMenu().items.map((i) => (i.type === 'separator' ? '-' : `${i.type === 'checkbox' ? (i.checked ? '[x] ' : '[ ] ') : ''}${i.label}`)),
+    screens: world.screens.map((s) => ({ rect: s.rect, work: s.work, scale: s.scale, fullscreen: s.fullscreen, scanned: Boolean(s.grid) })), explorer: world.explorer, servers,
+    friend: friendProfile,
+    pets: world.pets.map((p) => ({ who: p.who, mode: p.mode, act: p.act, pos: p.pos, size: p.size, base: p.base, corner: p.corner, crowded: p.crowded, caps: p.caps, wears: p.wears, hwnd: p.hwnd, visible: p.win.isVisible(), rect: native.frame(p.hwnd) })),
+  };
+  fs.writeFile(`${debugFile}.tmp`, JSON.stringify(data), () => fs.rename(`${debugFile}.tmp`, debugFile, () => {}));
+}

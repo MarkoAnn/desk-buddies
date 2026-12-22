@@ -1,0 +1,208 @@
+'use strict';
+// Что сейчас происходит на экранах: мониторы, окна, курсор, карты пустых мест. Двигает персонажей.
+const path = require('node:path');
+const { Worker } = require('node:worker_threads');
+const native = require('./native');
+const space = require('./space');
+
+const SHRINK = 4;
+const SCAN_EVERY = 2500;
+const EXPLORER = 'CabinetWClass';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const inside = (r, x, y) => x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+const gap = (r, x, y) => Math.hypot(Math.max(r.left - x, 0, x - r.right + 1), Math.max(r.top - y, 0, y - r.bottom + 1));
+
+class World {
+  constructor() {
+    this.pets = [];
+    this.windows = [];
+    this.screens = []; // { rect, work, scale, primary, grid, fullscreen }
+    this.explorer = null;
+    this.catchMouse = true;
+    this.friendlyWindows = new Set(); // своё окно настроек: по нему гулять можно
+    this.ownPids = new Set([process.pid]);
+    this.now = Date.now();
+    this.nextScan = 0;
+    this.scans = 0;
+    this.scanMs = 0;
+    this.cursor = native.cursor();
+    this.lookScreens();
+  }
+
+  start() {
+    this.running = true;
+    this.worker = new Worker(path.join(__dirname, 'scan-worker.js').replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep));
+    this.worker.on('error', (e) => { console.error('снимок экрана:', e); this.worker = null; });
+    this.last = performance.now();
+    this.lookTimer = setInterval(() => this.look(), 120);
+    this.look();
+    this.loop();
+  }
+
+  async stop() {
+    this.running = false;
+    clearInterval(this.lookTimer);
+    clearTimeout(this.loopTimer);
+    if (this.worker) await this.worker.terminate();
+  }
+
+  // --- Мониторы ---
+
+  lookScreens() {
+    this.screensAt = Date.now();
+    const fresh = native.listMonitors();
+    if (!fresh.length) return; // бывает на миг, когда монитор засыпает
+    const key = JSON.stringify(fresh);
+    if (key === this.screensKey) return;
+    this.screensKey = key;
+    this.screens = fresh.map((m) => ({ ...m, grid: null, fullscreen: false, fullSince: 0 }));
+    for (const p of this.pets) if (p.visible) p.settleOn(this.screenAt(p.pos.x, p.pos.y - 1));
+    this.lostScreen = true; // после снимка проверим, не остался ли кто-то на отключённом мониторе
+    this.requestScan(200);
+  }
+
+  /** Монитор, на котором лежит точка, а если она мимо всех, то ближайший. */
+  screenAt(x, y) {
+    let best = this.screens[0];
+    let far = Infinity;
+    for (const s of this.screens) {
+      const d = gap(s.rect, x, y);
+      if (d < far) { far = d; best = s; }
+    }
+    return best;
+  }
+
+  gridFor(pet) { return (pet.home || this.screenAt(pet.pos.x, pet.pos.y - 1)).grid; }
+
+  openScreens() { return this.screens.filter((s) => s.grid && !s.fullscreen); }
+
+  // --- Кадры ---
+
+  loop() {
+    if (!this.running) return;
+    const t = performance.now();
+    const dt = Math.min(0.1, (t - this.last) / 1000);
+    this.last = t;
+    this.now = Date.now();
+    this.cursor = native.cursor();
+    let fast = false;
+    for (const p of this.pets) {
+      try { p.tick(this, dt); p.sendCursor(this); } catch (e) { console.error('персонаж:', e); }
+      if (p.busyMoving || p.hover) fast = true;
+    }
+    if (this.now - (this.windowMovedAt || 0) < 600 || (this.explorer && this.pets.some((p) => p.corner))) fast = true;
+    this.loopTimer = setTimeout(() => this.loop(), fast ? 8 : 70);
+  }
+
+  /** Какие окна открыты и не идёт ли где-то что-то на весь экран. */
+  look() {
+    if (Date.now() - this.screensAt > 1000) this.lookScreens();
+    const windows = native.listWindows(this.ownPids, this.friendlyWindows);
+    const mark = windows.map((w) => `${w.hwnd}:${w.left},${w.top},${w.right},${w.bottom}`).join('|');
+    if (mark !== this.mark) { this.mark = mark; this.requestScan(350); }
+    this.windows = windows;
+    this.lookFullscreen(windows);
+    this.lookExplorer(windows);
+    if (Date.now() >= this.nextScan && !this.scanning && this.screens.some((s) => !s.fullscreen)) this.scan();
+  }
+
+  lookFullscreen(windows) {
+    let changed = false;
+    for (const s of this.screens) {
+      // Прячемся, только если полный экран держится дольше секунды: вспышки при переключении окон не считаем.
+      if (!native.fullscreenClass(windows, s)) s.fullSince = 0; else if (!s.fullSince) s.fullSince = Date.now();
+      const full = s.fullSince > 0 && Date.now() - s.fullSince > 1000;
+      if (full === s.fullscreen) continue;
+      s.fullscreen = full;
+      changed = true;
+      if (!full) this.requestScan(200);
+    }
+    if (changed) this.refreshPets();
+    if (!this.openScreens().length) return;
+    // Монитор заняли фильмом или игрой: переходим на свободный.
+    for (const p of this.pets) if (p.home && p.home.fullscreen && (p.mode === 'rest' || p.mode === 'walk')) { p.corner = false; p.relocate(this); }
+  }
+
+  lookExplorer(windows) {
+    const front = native.GetForegroundWindow();
+    const w = windows.find((x) => x.hwnd === front);
+    const screen = w && w.cls === EXPLORER ? this.screenAt((w.left + w.right) / 2, (w.top + w.bottom) / 2) : null;
+    const m = screen && screen.work;
+    const fits = m && !screen.fullscreen && w.right - w.left > 420 * screen.scale && w.bottom - w.top > 260 * screen.scale
+      && w.right <= m.right + 12 && w.right > m.left + 200 && w.bottom <= m.bottom + 12 && w.bottom > m.top + 200;
+    if (fits) {
+      this.leftExplorerAt = 0;
+      const fresh = !this.explorer || this.explorer.hwnd !== w.hwnd;
+      this.explorer = { hwnd: w.hwnd, rect: w, scale: screen.scale };
+      if (fresh) { for (const p of this.pets) { p.corner = false; } }
+      for (const p of this.pets) if (p.mode === 'rest' || p.mode === 'walk') p.enterCorner(this);
+      return;
+    }
+    if (!this.explorer) return;
+    // Небольшая пауза, чтобы не скакать туда-сюда при быстром переключении окон.
+    if (!this.leftExplorerAt) { this.leftExplorerAt = Date.now(); return; }
+    if (Date.now() - this.leftExplorerAt < 900) return;
+    this.explorer = null;
+    this.leftExplorerAt = 0;
+    for (const p of this.pets) p.leaveCorner(this);
+  }
+
+  refreshPets() {
+    const room = this.screens.some((s) => !s.fullscreen);
+    for (const p of this.pets) if (p.wanted && room && !this.paused) p.appear(this); else p.vanish();
+  }
+
+  // --- Снимки ---
+
+  requestScan(delay) { this.nextScan = Math.min(this.nextScan, Date.now() + delay); }
+
+  async scan() {
+    if (!this.worker) return;
+    this.scanning = true;
+    this.nextScan = Date.now() + SCAN_EVERY;
+    const shown = this.pets.filter((p) => p.visible);
+    try {
+      for (const p of shown) native.hideFromCapture(p.hwnd, true);
+      if (shown.length) await sleep(45); // Windows применяет это со следующего кадра
+      let ms = 0;
+      for (const s of this.screens.filter((x) => !x.fullscreen)) {
+        const m = s.rect;
+        const w = m.right - m.left;
+        const h = m.bottom - m.top;
+        const sw = Math.floor(w / SHRINK);
+        const sh = Math.floor(h / SHRINK);
+        const windows = native.listWindows(this.ownPids, this.friendlyWindows);
+        const res = await this.shoot({ x: m.left, y: m.top, w, h, sw, sh });
+        if (!res || !res.lum) continue;
+        s.grid = space.buildGrid({ lum: res.lum, sw, sh, shrink: SHRINK, origin: { x: m.left, y: m.top }, windows, work: s.work });
+        ms += res.ms;
+      }
+      this.scans++;
+      this.scanMs = ms;
+    } finally {
+      for (const p of shown) if (!p.win.isDestroyed()) native.hideFromCapture(p.hwnd, false);
+      this.scanning = false;
+    }
+    this.now = Date.now();
+    this.refreshPets();
+    if (this.lostScreen) {
+      this.lostScreen = false;
+      for (const p of this.pets) if (p.visible && !this.screens.some((s) => inside(s.rect, p.pos.x, p.pos.y - 1))) p.relocate(this);
+    }
+    for (const p of this.pets) if (p.visible) p.afterScan(this);
+  }
+
+  shoot(job) {
+    const { worker } = this;
+    return new Promise((resolve) => {
+      const id = (this.jobId = (this.jobId || 0) + 1);
+      const timer = setTimeout(() => finish(null), 3000);
+      const onMessage = (m) => { if (m.id === id) finish(m); };
+      const finish = (v) => { clearTimeout(timer); worker.off('message', onMessage); resolve(v); };
+      worker.on('message', onMessage);
+      worker.postMessage({ id, ...job });
+    });
+  }
+}
+
+module.exports = { World };

@@ -1,0 +1,147 @@
+'use strict';
+// Прямой доступ к функциям Windows: какие окна открыты, где курсор, куда поставить персонажа.
+// Все координаты здесь в физических пикселях.
+const koffi = require('koffi');
+
+const user32 = koffi.load('user32.dll');
+const dwmapi = koffi.load('dwmapi.dll');
+const shcore = koffi.load('shcore.dll');
+
+koffi.struct('RECT', { left: 'int32', top: 'int32', right: 'int32', bottom: 'int32' });
+koffi.struct('POINT', { x: 'int32', y: 'int32' });
+koffi.struct('MONITORINFO', { cbSize: 'uint32', rcMonitor: 'RECT', rcWork: 'RECT', dwFlags: 'uint32' });
+
+const GetTopWindow = user32.func('intptr_t __stdcall GetTopWindow(intptr_t)');
+const GetWindow = user32.func('intptr_t __stdcall GetWindow(intptr_t, uint32)');
+const IsWindow = user32.func('bool __stdcall IsWindow(intptr_t)');
+const IsWindowVisible = user32.func('bool __stdcall IsWindowVisible(intptr_t)');
+const IsIconic = user32.func('bool __stdcall IsIconic(intptr_t)');
+const IsZoomed = user32.func('bool __stdcall IsZoomed(intptr_t)');
+const GetWindowRect = user32.func('bool __stdcall GetWindowRect(intptr_t, _Out_ RECT*)');
+const GetClassNameW = user32.func('int __stdcall GetClassNameW(intptr_t, _Out_ uint16_t*, int)');
+const GetWindowThreadProcessId = user32.func('uint32 __stdcall GetWindowThreadProcessId(intptr_t, _Out_ uint32*)');
+const GetWindowLongW = user32.func('int32 __stdcall GetWindowLongW(intptr_t, int)');
+const GetForegroundWindow = user32.func('intptr_t __stdcall GetForegroundWindow()');
+const GetCursorPos = user32.func('bool __stdcall GetCursorPos(_Out_ POINT*)');
+const SetWindowPos = user32.func('bool __stdcall SetWindowPos(intptr_t, intptr_t, int, int, int, int, uint32)');
+const SetWindowDisplayAffinity = user32.func('bool __stdcall SetWindowDisplayAffinity(intptr_t, uint32)');
+const MonitorEnumProc = koffi.proto('bool __stdcall MonitorEnumProc(intptr_t, intptr_t, void*, intptr_t)');
+const EnumDisplayMonitors = user32.func('EnumDisplayMonitors', 'bool', ['intptr_t', 'void*', koffi.pointer(MonitorEnumProc), 'intptr_t']);
+const GetDpiForMonitor = shcore.func('int32 __stdcall GetDpiForMonitor(intptr_t, int, _Out_ uint32*, _Out_ uint32*)');
+const GetMonitorInfoW = user32.func('bool __stdcall GetMonitorInfoW(intptr_t, _Inout_ MONITORINFO*)');
+const DwmRect = dwmapi.func('int32 __stdcall DwmGetWindowAttribute(intptr_t, uint32, _Out_ RECT*, uint32)');
+const DwmInt = dwmapi.func('int32 __stdcall DwmGetWindowAttribute(intptr_t, uint32, _Out_ uint32*, uint32)');
+
+const GW_HWNDNEXT = 2;
+const GWL_STYLE = -16;
+const GWL_EXSTYLE = -20;
+const WS_CAPTION = 0x00c00000;
+const WS_EX_TRANSPARENT = 0x20;
+const HWND_TOPMOST = -1;
+const SWP = { NOSIZE: 1, NOMOVE: 2, NOZORDER: 4, NOACTIVATE: 0x10, NOOWNERZORDER: 0x200, NOSENDCHANGING: 0x400 };
+const DESKTOP_CLASSES = new Set(['Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd']);
+// Служебные окна самой Windows на весь экран: Alt+Tab, Пуск, выбор раскладки окон. Это не игра и не фильм.
+const SHELL_OVERLAYS = new Set([
+  'XamlExplorerHostIslandWindow', 'MultitaskingViewFrame', 'ForegroundStaging', 'TaskSwitcherWnd', 'Windows.UI.Core.CoreWindow',
+  'Shell_InputSwitchTopLevelWindow', 'TopLevelWindowForOverflowXamlIsland', 'EdgeUiInputTopWndClass',
+]);
+
+const nameBuf = new Uint16Array(128);
+function className(hwnd) {
+  const n = GetClassNameW(hwnd, nameBuf, nameBuf.length);
+  return String.fromCharCode(...nameBuf.subarray(0, n));
+}
+
+function pidOf(hwnd) {
+  const out = [0];
+  GetWindowThreadProcessId(hwnd, out);
+  return out[0];
+}
+
+/** Видимые границы окна без невидимой рамки, которую Windows добавляет для тени. */
+function frame(hwnd) {
+  const r = {};
+  if (DwmRect(hwnd, 9, r, 16) === 0 && r.right > r.left) return r;
+  return GetWindowRect(hwnd, r) ? r : null;
+}
+
+function isCloaked(hwnd) {
+  const out = [0];
+  return DwmInt(hwnd, 14, out, 4) === 0 && out[0] !== 0;
+}
+
+/** Все мониторы: границы, рабочая область без панели задач и масштаб Windows. Главный идёт первым. */
+function listMonitors() {
+  const out = [];
+  EnumDisplayMonitors(0, null, (h) => {
+    const info = { cbSize: 40, rcMonitor: {}, rcWork: {}, dwFlags: 0 };
+    if (GetMonitorInfoW(h, info)) {
+      const x = [96];
+      const y = [96];
+      GetDpiForMonitor(h, 0, x, y);
+      out.push({ rect: info.rcMonitor, work: info.rcWork, scale: x[0] / 96, primary: Boolean(info.dwFlags & 1) });
+    }
+    return true;
+  }, 0);
+  return out.sort((a, b) => b.primary - a.primary || a.rect.left - b.rect.left);
+}
+
+/** Обычные окна сверху вниз. Свои окна и сквозные накладки пропускаем. */
+function listWindows(ownPids, allowed = new Set()) {
+  const out = [];
+  let guard = 0;
+  for (let h = GetTopWindow(0); h && guard < 3000; h = GetWindow(h, GW_HWNDNEXT), guard++) {
+    if (!IsWindowVisible(h) || IsIconic(h)) continue;
+    if (GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TRANSPARENT) continue;
+    const r = frame(h);
+    if (!r || r.right - r.left < 90 || r.bottom - r.top < 60) continue;
+    if (isCloaked(h)) continue;
+    if (!allowed.has(h) && ownPids.has(pidOf(h))) continue;
+    const cls = className(h);
+    if (DESKTOP_CLASSES.has(cls) || SHELL_OVERLAYS.has(cls)) continue;
+    out.push({ hwnd: h, cls, left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+  }
+  return out;
+}
+
+/**
+ * Открыто ли на этом мониторе что-то во весь экран: игра, фильм, презентация.
+ * Смотрим на верхнее большое окно, а не на активное: фильм может идти здесь, а мышка быть на другом мониторе.
+ */
+function fullscreenClass(windows, monitor) {
+  const m = monitor.rect;
+  const area = (m.right - m.left) * (m.bottom - m.top);
+  for (const w of windows) {
+    const over = Math.max(0, Math.min(w.right, m.right) - Math.max(w.left, m.left)) * Math.max(0, Math.min(w.bottom, m.bottom) - Math.max(w.top, m.top));
+    if (over < area / 2) continue;
+    if (w.left > m.left || w.top > m.top || w.right < m.right || w.bottom < m.bottom) return '';
+    // Накрыло сразу несколько мониторов: это инструмент для скриншотов, а не игра. Не прячемся, вдруг снимают нас.
+    if (w.left < m.left - 16 || w.top < m.top - 16 || w.right > m.right + 16 || w.bottom > m.bottom + 16) return '';
+    const framed = (GetWindowLongW(w.hwnd, GWL_STYLE) & WS_CAPTION) === WS_CAPTION;
+    return IsZoomed(w.hwnd) && framed ? '' : w.cls;
+  }
+  return '';
+}
+
+function place(hwnd, x, y, w, h) {
+  SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP.NOACTIVATE | SWP.NOOWNERZORDER);
+}
+
+function move(hwnd, x, y) {
+  SetWindowPos(hwnd, 0, x, y, 0, 0, SWP.NOSIZE | SWP.NOZORDER | SWP.NOACTIVATE | SWP.NOOWNERZORDER);
+}
+
+function cursor() {
+  const p = {};
+  GetCursorPos(p);
+  return p;
+}
+
+/** На время снимка убираем персонажей из кадра, чтобы видеть, что под ними. На самом экране ничего не мигает. */
+function hideFromCapture(hwnd, hidden) {
+  return SetWindowDisplayAffinity(hwnd, hidden ? 0x11 : 0);
+}
+
+const isAlive = (h) => IsWindow(h) && IsWindowVisible(h) && !IsIconic(h) && !isCloaked(h);
+
+module.exports = { listWindows, fullscreenClass, listMonitors, frame, className, place, move, cursor, hideFromCapture, isAlive, GetForegroundWindow, pidOf };

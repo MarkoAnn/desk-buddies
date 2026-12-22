@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src blob: data:">
+<title>Соседики</title>
+<link rel="stylesheet" href="settings.css">
+</head>
+<body>
+<main>
+  <section class="friend" aria-labelledby="friend-title">
+    <div class="friend-text">
+      <h1 id="friend-title">Друг</h1>
+      <p id="friend-line" role="status"></p>
+    </div>
+    <div id="no-code" class="friend-actions" hidden>
+      <button id="new-code" class="main">Создать код</button>
+      <form id="join">
+        <input id="join-code" placeholder="или вставь код друга" aria-label="Код друга" autocomplete="off" spellcheck="false">
+        <button>Войти</button>
+      </form>
+    </div>
+    <div id="has-code" class="friend-actions" hidden>
+      <code id="code"></code>
+      <button id="copy" class="main">Скопировать</button>
+      <button id="leave" class="quiet">Отключиться</button>
+    </div>
+  </section>
+
+  <section aria-labelledby="who-title">
+    <div class="row">
+      <h2 id="who-title">Кто ты сегодня</h2>
+      <button id="import">Загрузить свою модель</button>
+    </div>
+    <p id="note" class="note" role="alert" hidden></p>
+    <div id="grid" class="grid"></div>
+  </section>
+
+  <section class="options" aria-label="Настройки">
+    <label>Имя, которое увидит друг<input id="name" maxlength="24" autocomplete="off" spellcheck="false"></label>
+    <label>Рост: <span id="size-text"></span><input id="size" type="range" min="90" max="300" step="5"></label>
+    <label class="check"><input id="autostart" type="checkbox"><span>Запускать при старте Windows<small>Без этого друг увидит тебя, только когда программа открыта.</small></span></label>
+    <label class="check"><input id="shown" type="checkbox"><span>Показывать персонажей<small>Если выключить, друг всё равно видит тебя у себя.</small></span></label>
+    <label class="check"><input id="catchMouse" type="checkbox"><span>Можно трогать мышкой<small>Нажми, чтобы погладить, или перетащи. Если выключить, клики проходят насквозь.</small></span></label>
+  </section>
+  <footer>Модели: KayKit (Kay Lousberg) и Quaternius, лицензия CC0. Чтобы найти свободное место, программа смотрит на экран, но картинка остаётся на этом компьютере и нигде не сохраняется. Версия <span id="version"></span>.</footer>
+</main>
+<script src="../../build/settings.js"></script>
+</body>
+</html>
