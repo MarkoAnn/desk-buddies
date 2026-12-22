@@ -70,6 +70,7 @@ app.whenReady().then(async () => {
   if (debugFile) setInterval(writeDebug, 250);
   if (debugFile && arg('wander')) setInterval(() => { for (const p of world.pets) if (p.mode === 'rest') p.moveAfter = 0; }, Number(arg('wander')) * 1000);
   if (debugFile && arg('meet')) setInterval(() => { world.duo.at = 0; }, Number(arg('meet')) * 1000);
+  if (debugFile && arg('script')) setTimeout(async () => { openSettings(); await new Promise((r) => setTimeout(r, 1500)); console.log('сценарий:', JSON.stringify(await settings.webContents.executeJavaScript(fs.readFileSync(arg('script'), 'utf8')))); }, 5000);
   if (debugFile && arg('nap')) setInterval(() => world.nap(!world.napping), Number(arg('nap')) * 1000);
   if (debugFile && process.argv.includes('--test-update')) testUpdate();
 });
