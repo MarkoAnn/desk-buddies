@@ -7,6 +7,7 @@ const { clock, stay, walk, hop, endOf } = require('./path');
 const { plan, throwSpeed } = require('./flight');
 
 const STEPS = [1, 0.8, 0.63, 0.5];
+const PATIENCE = 3000; // мс: столько терпит курсор на себе, а потом не спеша отходит
 const REST = 10000; // мс: столько хотя бы посидит, прежде чем пересесть просто для разнообразия
 const NEAR = 3.2; // прыгаем не дальше стольких своих ростов, а дальше уходим и появляемся там
 
@@ -35,7 +36,13 @@ class Pet extends Body {
     this.snooze = false; // человек отошёл
     this.after = null; // чем заняться после текущего
     this.loudUntil = 0;
-    this.keep = 0; // рабочее окно, при котором персонажа посадили мышкой: пока оно впереди, сидим, где посадили
+    this.keep = null; // рабочее окно (0: рабочий стол), при котором персонажа бросили мышкой: пока оно впереди, живём там, где упали
+    this.nest = null; // где упали
+    this.banned = []; // откуда унесли мышкой: туда нельзя, пока то окно не откроют заново
+    this.heading = 0; // какое окно было рабочим, когда вышли в дорогу
+    this.bothered = 0; // с какого момента на нас стоит курсор
+    this.tempo = 1; // быстрота в дороге: меньше 1, если отходим не спеша
+    this.hurry = false; // догоняем человека, который перешёл в другое окно
     this.seek = false; // пора искать место в рабочем окне, даже если уже стоим в нём
     this.seekFor = 0; // в каком окне искали последний раз
     this.seekAt = 0; // когда можно поискать снова
@@ -164,7 +171,101 @@ class Pet extends Body {
     const other = this.other(world);
     const taken = other ? [other.box()] : [];
     if (fresh) taken.push(this.box());
-    return { sizes: this.sizes(screen.scale), ratio: this.ratio, from, cursor: world.cursor, taken, avoid: [this.pos, ...this.recent], friend: other && !other.corner ? other.box() : null };
+    return { sizes: this.sizes(screen.scale), ratio: this.ratio, from, cursor: world.cursor, taken, avoid: [this.pos, ...this.recent], banned: this.bans(world), friend: other && !other.corner ? other.box() : null };
+  }
+
+  // --- Посадили мышкой: слушаемся ---
+
+  /** Человек открыл это окно (заново): прежние запреты в нём забываем и снова ходим за человеком. */
+  opened(hwnd) {
+    this.keep = null;
+    this.banned = this.banned.filter((b) => b.hwnd !== hwnd);
+  }
+
+  kept(world) { return this.keep !== null && this.keep === (world.focus ? world.focus.hwnd : 0); }
+
+  /** Круги, куда сейчас нельзя. Места в окнах помним относительно окна: его могли сдвинуть. */
+  bans(world) {
+    const out = [];
+    for (const b of this.banned) {
+      const w = b.hwnd ? world.windows.find((v) => v.hwnd === b.hwnd) : { left: 0, top: 0 };
+      if (w && (b.hwnd || Date.now() - b.at < 600000)) out.push({ x: w.left + b.x, y: w.top + b.y, r: b.r });
+    }
+    return out;
+  }
+
+  /** Ближайшее свободное место к тому, где упали. */
+  nearSpot(world, more = {}) {
+    const screen = this.home;
+    if (!screen.grid || screen.fullscreen) return null;
+    const spot = space.chooseSpot(screen.grid, { ...this.wish(world, screen, null, false), avoid: [], close: this.nest || this.pos, ...more });
+    return !spot || spot.crowded ? null : { ...spot, screen };
+  }
+
+  /** Куда пересесть, если здесь стало нельзя. */
+  refuge(world) {
+    const near = this.kept(world) ? this.nearSpot(world) : null;
+    if (!near) this.keep = null;
+    return near || this.findSpot(world, this.pos);
+  }
+
+  // --- Курсор ---
+
+  /** Курсор стоит на персонаже уже несколько секунд: значит, он загораживает. */
+  shy(world) {
+    const { cursor: c, now } = world;
+    const near = Math.abs(c.x - this.pos.x) < this.width * 0.75 && c.y > this.pos.y - this.size * 1.15 && c.y < this.pos.y + this.size * 0.2;
+    if (!near || this.mode !== 'rest' || world.menu || this.leaving || this.act === 'pulled' || this.act === 'flop') { this.bothered = 0; return; }
+    if (!this.bothered) { this.bothered = now; return; }
+    if (now - this.bothered < PATIENCE) return;
+    this.bothered = 0;
+    this.stepAside(world);
+  }
+
+  /** Не спеша отойти от курсора: пешком в сторону, а если некуда, то на ближайшее место подальше от него. */
+  stepAside(world) {
+    const g = world.gridFor(this);
+    if (!g) return;
+    const { cursor: c } = world;
+    const other = this.other(world);
+    const { hwnd = 0 } = this.attach || {};
+    const side = Math.sign(this.pos.x - c.x) || -this.dir;
+    const range = this.crowded ? { min: this.pos.x, max: this.pos.x } : space.walkRange(g, this.pos.x, this.pos.y, this.width, this.size);
+    const x = Math.max(range.min, Math.min(range.max, c.x + side * this.size * rand(1.7, 2.4)));
+    const bans = this.bans(world);
+    const free = !(other && space.overlaps(x, this.pos.y, this.width, this.size, other.box(), 4)) && !bans.some((b) => Math.hypot(x - b.x, this.pos.y - b.y) < b.r);
+    let spot = null;
+    if (free && Math.abs(x - c.x) > this.size * 1.2) spot = { x, y: this.pos.y, size: this.size, hwnd, crowded: false };
+    else {
+      const f = world.focus;
+      const away = { x: c.x, y: c.y + this.size * 0.5, r: this.size * 1.5 };
+      const more = { close: this.pos, banned: [...bans, away] };
+      if (this.corner && world.explorer) spot = this.nearSpot(world, { ...more, sizes: [this.size], only: world.explorer.hwnd });
+      else spot = this.nearSpot(world, { ...more, only: f && this.under === f.hwnd ? f.hwnd : 0 });
+    }
+    if (!spot) return;
+    this.go(world, spot, this.corner ? this.onSeat(world, spot) : () => { this.settle(spot, world); this.nest = { ...this.pos }; }, 0.5);
+  }
+
+  // --- Идём за человеком ---
+
+  /** Пока шли, человек перешёл в другое окно, а мы идём не туда. */
+  astray(world) {
+    const f = world.focus;
+    if (!f || !this.goal || this.leaving || this.snooze || this.keep !== null || this.heading === f.hwnd) return false;
+    if (world.windowAt(this.goal.x, this.goal.y - (this.goalSize || this.size) / 2) !== f.hwnd) return true;
+    this.heading = f.hwnd;
+    return false;
+  }
+
+  /** Новая цель для того, кто уже в дороге: { spot, done } или null, если окна ещё не видно. */
+  aim(world) {
+    if (!world.focusSeen()) return null;
+    const seat = Boolean(world.explorer) && world.explorer.hwnd === world.focus.hwnd;
+    const spot = seat ? this.findSeat(world) : this.findSpot(world, null);
+    if (!spot) return null;
+    this.corner = seat;
+    return { spot, done: seat ? this.onSeat(world, spot) : () => this.settle(spot, world) };
   }
 
   /**
@@ -174,8 +275,7 @@ class Pet extends Body {
   seekFocus(world) {
     const f = world.focus;
     const { now } = world;
-    if (f && this.keep && this.keep !== f.hwnd) this.keep = 0;
-    if (!f || world.explorer || this.keep || this.snooze || this.leaving || now < this.loudUntil || ['wave', 'dance'].includes(this.act)) return false;
+    if (!f || world.explorer || this.kept(world) || this.snooze || this.leaving || now < this.loudUntil || ['wave', 'dance'].includes(this.act)) return false;
     if (!world.focusSeen()) { world.requestScan(200); return false; }
     if (!this.seek && this.under === f.hwnd) {
       // Окно сменилось, а мы случайно и в нём стоим на свободном. Обычно всё равно пересаживаемся, чтобы не торчать
@@ -232,18 +332,23 @@ class Pet extends Body {
 
   relocate(world) {
     if (this.mode === 'drag' || this.mode === 'fly' || !this.visible) return;
-    this.keep = 0;
-    const spot = this.findSpot(world, this.pos);
+    const spot = this.refuge(world);
     if (spot) this.go(world, spot, () => this.settle(spot, world));
   }
 
   /** Пересесть для разнообразия, но из рабочего окна не уходить. asked: попросил человек, тогда можно и рядом с окном. */
   stroll(world, asked = false) {
     if (this.mode === 'drag' || this.mode === 'fly' || !this.visible) return;
-    if (this.keep && !asked) return; // посадили мышкой: значит, здесь и нравится
+    if (this.kept(world) && !asked) {
+      // Посадили мышкой: значит, здесь и нравится. Разве что рядом есть место, где можно стать побольше.
+      const roomy = this.size < this.userSize * this.home.scale * 0.95 && this.nearSpot(world);
+      if (roomy && roomy.size > this.size * 1.1 && Math.hypot(roomy.x - this.pos.x, roomy.y - this.pos.y) < this.size * 6) this.go(world, roomy, () => this.settle(roomy, world));
+      return;
+    }
+    this.keep = null;
     const f = world.focus;
     let spot = f ? this.spotIn(world, f.hwnd, this.pos, true) : this.findSpot(world, this.pos, true);
-    if (!spot && asked) { spot = this.findSpot(world, this.pos, true); this.keep = f.hwnd; }
+    if (!spot && asked) { spot = this.findSpot(world, this.pos, true); this.keep = f.hwnd; this.nest = spot; }
     if (spot && !spot.crowded) this.go(world, spot, () => this.settle(spot, world));
   }
 
@@ -251,10 +356,13 @@ class Pet extends Body {
 
   /**
    * Идёт на новое место так, чтобы не мешать: пешком, если дорога свободна; прыжком, если недалеко и по пути почти пусто;
-   * иначе тихо уходит здесь и появляется там. spot = null: просто уйти.
+   * иначе тихо уходит здесь и появляется там. spot = null: просто уйти. tempo меньше 1: не спеша.
    */
-  go(world, spot, done) {
+  go(world, spot, done, tempo = 1) {
     this.done = done;
+    this.tempo = tempo;
+    this.heading = world.focus ? world.focus.hwnd : 0;
+    this.hurry = tempo === 1 && Boolean(world.focus) && world.now - world.focus.since < 4000;
     this.goal = spot ? { x: spot.x, y: spot.y } : null;
     this.goalSize = spot ? spot.size : 0;
     this.grip = null;
@@ -268,12 +376,12 @@ class Pet extends Body {
     if (range && Math.abs(dy) < 6 && same && spot.x >= range.min - 2 && spot.x <= range.max + 2) {
       if (Math.abs(dx) > 4) this.dir = Math.sign(dx);
       this.hold(world, spot.hwnd);
-      this.pace = this.gait;
-      this.setPath(walk(this.pos, spot, this.stride * this.size));
+      this.pace = this.gait * tempo;
+      this.setPath(walk(this.pos, spot, this.stride * this.size * tempo));
       this.setMode('walk');
       return;
     }
-    if (dist < NEAR * this.size && this.arcCover(world, spot) < 0.3) { this.jump(world, spot, dist); return; }
+    if (tempo === 1 && dist < NEAR * this.size && this.arcCover(world, spot) < 0.3) { this.jump(world, spot, dist); return; }
     this.leave(world, spot);
   }
 
@@ -323,25 +431,29 @@ class Pet extends Body {
     const r = g ? space.walkRange(g, p.x, p.y, w, size) : { min: p.x, max: p.x };
     for (const side of [prefer, -prefer]) {
       const x = this.edge(world, screen, p.y, side);
-      if (x === null || Math.abs(x - p.x) > size * 2.6) continue;
+      if (x === null || Math.abs(x - p.x) > size * (this.hurry ? 0.8 : 2.6)) continue;
       if (side < 0 ? r.min - w / 2 - x < 24 : x - r.max - w / 2 < 24) return { x: x + side * w * 0.75, side, edge: true };
     }
     const room = prefer < 0 ? p.x - r.min : r.max - p.x;
     return { x: p.x + prefer * Math.min(size * 0.6, room), side: prefer, edge: false };
   }
 
+  /** Во сколько раз быстрее обычного шага уходим и приходим. */
+  get rush() { return this.tempo < 1 ? 0.75 : this.hurry ? 1.6 : 1.3; }
+
   leave(world, spot) {
     const prefer = spot && Math.abs(spot.x - this.pos.x) > 8 ? Math.sign(spot.x - this.pos.x) : this.dir;
     const d = this.door(world, this.pos, this.size, this.home, prefer);
     const dist = Math.abs(d.x - this.pos.x);
     if (dist > 4) this.dir = d.side;
-    this.pace = this.gait * 1.3;
-    const route = dist > 4 ? walk(this.pos, { x: d.x, y: this.pos.y }, this.stride * this.size * 1.3) : stay(this.pos.x, this.pos.y);
+    this.pace = this.gait * this.rush;
+    const route = dist > 4 ? walk(this.pos, { x: d.x, y: this.pos.y }, this.stride * this.size * this.rush) : stay(this.pos.x, this.pos.y);
     this.setPath(route);
     this.setMode('slip', dist > 4 ? 'walk' : this.act);
     const t = clock();
-    const ms = Math.max(320, endOf(route) - t);
-    this.slip = { spot, meltAt: d.edge ? t + ms * 0.6 : t, melt: d.edge ? ms * 0.4 : 320, end: t + ms + 50 };
+    const melt = this.hurry ? 260 : 320 / Math.min(1, this.tempo);
+    const ms = Math.max(melt, endOf(route) - t);
+    this.slip = { spot, meltAt: d.edge ? t + ms * 0.6 : t, melt: d.edge ? ms * 0.4 : melt, end: t + ms + 50 };
   }
 
   /** Появиться на новом месте: выйти из-за края экрана или проступить, сделав пару шагов. */
@@ -362,13 +474,13 @@ class Pet extends Body {
     this.path = stay(from.x, spot.y);
     this.resize();
     this.hold(world, spot.hwnd);
-    this.pace = this.gait * 1.3;
-    if (dist > 4) this.setPath(walk(this.pos, spot, this.stride * spot.size * 1.3));
+    this.pace = this.gait * this.rush;
+    if (dist > 4) this.setPath(walk(this.pos, spot, this.stride * spot.size * this.rush));
     this.setMode('slip', dist > 4 ? 'walk' : 'idle');
     this.slip = null;
     this.doubt = 0;
     this.crowded = Boolean(spot.crowded);
-    this.fadeTo(this.seen(world, spot.x, spot.y), from.edge ? 160 : 380);
+    this.fadeTo(this.seen(world, spot.x, spot.y), from.edge ? 160 : this.hurry ? 280 : 380);
   }
 
   finish(world) {
@@ -430,6 +542,7 @@ class Pet extends Body {
     const { land } = f;
     this.goal = null;
     this.settle({ hwnd: land.hwnd, crowded: !land.free }, world);
+    if (this.keep !== null) this.nest = { ...this.pos };
     this.rest(world.now, this.hard ? 'flop' : 'idle', this.hard ? 1.15 : 1.5);
     if (!land.free) { this.crowded = false; this.badSince = world.now; world.requestScan(200); }
     if (this.size < this.userSize * this.home.scale * 0.95) this.moveAfter = world.now + 4000; // упал маленьким: скоро найдёт место, где вырасти
@@ -456,6 +569,7 @@ class Pet extends Body {
       if (this.act === 'crouch' && t >= this.launchAt) { this.size = this.goalSize; this.act = 'jump'; this.sync(); }
       if (this.arrived(t)) this.finish(world);
     } else if (this.mode === 'walk') { if (this.arrived(t)) this.finish(world); } else if (world.now >= this.until) this.next(world);
+    this.shy(world);
     this.veil(world);
     this.lookAround(world);
   }
@@ -465,6 +579,11 @@ class Pet extends Body {
     if (!s) { if (this.arrived(t)) this.finish(world); return; }
     if (t >= s.meltAt) this.fadeTo(0, s.melt);
     if (t < s.end) return;
+    if (s.spot && this.astray(world)) {
+      // Уже скрылись с глаз, а человек тем временем в другом окне: выходим сразу там. Недолго ждём, пока оно покажется.
+      const next = this.aim(world);
+      if (next) { s.spot = next.spot; this.done = next.done; this.heading = world.focus.hwnd; } else if (t < s.end + 1500) { world.requestScan(100); return; }
+    }
     const { done } = this;
     if (s.spot) this.come(world, s.spot, done); else { this.done = null; this.slip = null; if (done) done(); }
   }
@@ -580,9 +699,15 @@ class Pet extends Body {
     if (roll < 0.36 && g && !this.crowded && !this.doubt) {
       const r = space.walkRange(g, this.pos.x, this.pos.y, this.width, this.size);
       const other = this.other(world);
-      const x = rand(Math.max(r.min, this.pos.x - 420), Math.min(r.max, this.pos.x + 420));
-      const blocked = other && space.overlaps(x, this.pos.y, this.width, this.size, other.box(), 4);
-      if (Math.abs(x - this.pos.x) > 40 && !blocked) {
+      const home = this.kept(world) && this.nest;
+      const far = home ? this.size : 420; // где посадили, там и топчется
+      const mid = home ? this.nest.x : this.pos.x;
+      const x = Math.max(r.min, Math.min(r.max, rand(mid - far, mid + far)));
+      const blocked = (other && space.overlaps(x, this.pos.y, this.width, this.size, other.box(), 4)) || this.bans(world).some((b) => Math.hypot(x - b.x, this.pos.y - b.y) < b.r);
+      const c = world.cursor; // сквозь курсор и под него не ходим
+      const poked = c.y > this.pos.y - this.size * 1.15 && c.y < this.pos.y + this.size * 0.2
+        && c.x > Math.min(x, this.pos.x) - this.size * 0.9 && c.x < Math.max(x, this.pos.x) + this.size * 0.9;
+      if (Math.abs(x - this.pos.x) > 40 && !blocked && !poked) {
         this.go(world, { x, y: this.pos.y, size: this.size, hwnd: this.attach ? this.attach.hwnd : 0 }, null);
         return;
       }
@@ -598,13 +723,18 @@ class Pet extends Body {
   /** Пришла свежая карта экрана: проверяем, не мешаем ли и есть ли пол под ногами. */
   afterScan(world) {
     const g = world.gridFor(this);
+    if ((this.mode === 'walk' || (this.mode === 'slip' && !this.slip)) && this.astray(world)) {
+      const next = this.aim(world);
+      if (next) this.go(world, next.spot, next.done); else world.requestScan(100);
+      return;
+    }
     if (this.mode !== 'rest' || !g) return;
     if (this.act === 'pulled' || this.act === 'flop') { world.requestScan(400); return; }
     if (this.doubt && world.scanAt < this.doubt + 40) { world.requestScan(60); return; } // снимок сделан раньше, чем сменилось окно
     if (this.corner) { this.checkSeat(world, g); return; }
     if (this.crowded) {
       if (!world.focusSeen()) { world.requestScan(170); return; }
-      const spot = this.findSpot(world, this.pos);
+      const spot = this.refuge(world);
       if (spot && !spot.crowded) this.go(world, spot, () => this.settle(spot, world)); else this.doubt = 0;
       return;
     }
@@ -650,11 +780,13 @@ class Pet extends Body {
     let best = null;
     for (const s of world.openScreens()) {
       const spot = space.chooseSpot(s.grid, {
-        sizes: [...new Set([half, Math.max(64 * scale, half * 0.8)])], ratio: this.ratio, only: hwnd, prefer: low, cursor: world.cursor, avoid: this.recent.slice(0, 3), taken: other ? [other.box()] : [],
+        sizes: [...new Set([half, Math.max(64 * scale, half * 0.8)])], ratio: this.ratio, only: hwnd, prefer: low, cursor: world.cursor, banned: this.bans(world),
+        ...(this.kept(world) ? { close: this.nest || this.pos } : { avoid: this.recent.slice(0, 3) }), taken: other ? [other.box()] : [],
       });
       if (spot && (!best || spot.score > best.score)) best = spot;
     }
     if (best) return best;
+    if (this.kept(world)) return null; // бросили сюда мышкой: в угол не побежим, поищем рядом
     // Всё занято файлами: садимся в правый нижний угол, друг левее.
     const w = half * this.ratio;
     let x = low.x - 26 * scale - w / 2;
@@ -670,6 +802,7 @@ class Pet extends Body {
     const { hwnd, scale } = world.explorer;
     const g = world.gridFor(this);
     const here = g && !this.outside() && space.hwndAt(g, this.pos.x, this.pos.y - 24) === hwnd && space.stillFree(g, this.pos.x, this.pos.y, this.width, this.size);
+    if (!here && this.kept(world) && world.windowAt(this.pos.x, this.pos.y - this.size / 2) !== hwnd) return; // вынесли из Проводника мышкой
     if (!here) { this.sitIn(world, this.findSeat(world)); return; }
     this.goal = null;
     this.size = this.halfSize(scale);
@@ -683,7 +816,18 @@ class Pet extends Body {
     if (!seat) return;
     this.corner = true;
     this.badSince = 0;
-    this.go(world, seat, () => { this.recent = [{ ...this.pos }, ...this.recent].slice(0, 6); this.crowded = Boolean(seat.crowded); this.doubt = 0; this.hold(world, seat.hwnd); });
+    this.go(world, seat, this.onSeat(world, seat));
+  }
+
+  /** Что сделать, когда дошли до места в Проводнике. */
+  onSeat(world, seat) {
+    return () => {
+      this.recent = [{ ...this.pos }, ...this.recent].slice(0, 6);
+      if (this.keep !== null) this.nest = { ...this.pos };
+      this.crowded = Boolean(seat.crowded);
+      this.doubt = 0;
+      this.hold(world, seat.hwnd);
+    };
   }
 
   /** Свежий снимок: место в Проводнике ещё свободно? */
@@ -722,6 +866,9 @@ class Pet extends Body {
     if (!this.visible) return;
     this.track();
     const c = native.cursor();
+    const hwnd = world.windowAt(this.pos.x, this.pos.y - this.size / 2);
+    const w = world.windows.find((v) => v.hwnd === hwnd) || { left: 0, top: 0 };
+    this.taken = ['rest', 'walk'].includes(this.mode) ? { hwnd, x: this.pos.x - w.left, y: this.pos.y - w.top, r: this.size * 1.7, at: Date.now(), was: { ...this.pos } } : null;
     this.untie();
     this.corner = false;
     this.goal = null;
@@ -747,6 +894,9 @@ class Pet extends Body {
     this.settleOn(world.screenAt(this.pos.x, this.pos.y - 1));
     this.keep = world.focus ? world.focus.hwnd : 0; // посадили сюда нарочно
     this.fly(world, v.vx, v.vy);
+    const { taken } = this;
+    this.taken = null;
+    if (taken && Math.hypot(this.goal.x - taken.was.x, this.goal.y - taken.was.y) > this.size) this.banned = [taken, ...this.banned].slice(0, 8);
     world.wake();
   }
 

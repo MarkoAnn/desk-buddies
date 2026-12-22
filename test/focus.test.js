@@ -27,8 +27,8 @@ function scene({ focus = 1, busy = [], at = { x: 2000, y: 700 } } = {}) {
   const went = [];
   const pet = Object.assign(Object.create(Pet.prototype), {
     who: 'me', userSize: 160, ratio: 0.8, size: 160, pos: at, home: world.screenAt(at.x, at.y - 1), mode: 'rest', act: 'idle', alpha: 1,
-    places: new Map(), recent: [], seated: { at: 0, focus: 1 }, keep: 0, seek: false, seekFor: 0, seekAt: 0, loudUntil: 0, under: world.windowAt(at.x, at.y - 80),
-    go(w, spot) { went.push(spot); },
+    places: new Map(), recent: [], seated: { at: 0, focus: 1 }, keep: null, nest: null, banned: [], heading: 0, bothered: 0, tempo: 1, leaving: false, corner: false, crowded: false, attach: null, goal: null, dir: 1, seek: false, seekFor: 0, seekAt: 0, loudUntil: 0, under: world.windowAt(at.x, at.y - 80),
+    go(w, spot, done, tempo = 1) { went.push({ ...spot, tempo }); },
   });
   Object.defineProperty(pet, 'visible', { value: true });
   Object.defineProperty(pet, 'width', { value: 128 });
@@ -58,9 +58,8 @@ test('посадили мышкой: ждёт, пока человек не пе
   assert.ok(!pet.seekFocus(world));
   pet.stroll(world);
   assert.equal(went.length, 0);
-  world.focus = { hwnd: 2, since: 0 };
-  pet.seekFocus(world);
-  world.focus = { hwnd: 1, since: 0 };
+  for (const hwnd of [2, 1]) { world.front = hwnd; world.lookFocus(); }
+  world.scanAt = Date.now() + 5000;
   assert.ok(pet.seekFocus(world));
 });
 
@@ -156,4 +155,74 @@ test('переключили окно, а под ногами и там своб
     assert.ok(!pet.seekFocus(world), 'только что сел');
   }
   assert.ok(moved > 120 && moved < 195, `пересел ${moved} из 200`);
+});
+
+test('курсор стоит на персонаже: через 3 секунды не спеша отходит в сторону, раньше нет', () => {
+  const { world, pet, went } = scene({ at: { x: 300, y: 600 } });
+  world.cursor = { x: 280, y: 540 };
+  pet.shy(world);
+  world.now += 2900; pet.shy(world);
+  assert.equal(went.length, 0);
+  world.now += 200; pet.shy(world);
+  assert.equal(went.length, 1);
+  assert.ok(went[0].tempo < 1, 'не спеша');
+  assert.equal(went[0].y, 600);
+  assert.ok(went[0].x - 280 > 190, `от курсора вправо: ${went[0].x}`);
+});
+
+test('курсор просто проехал мимо или человек открыл меню: остаётся', () => {
+  const { world, pet, went } = scene({ at: { x: 300, y: 600 } });
+  for (let i = 0; i < 20; i++) { world.cursor = i % 2 ? { x: 280, y: 540 } : { x: 900, y: 100 }; world.now += 2000; pet.shy(world); }
+  world.menu = true; world.cursor = { x: 280, y: 540 };
+  for (let i = 0; i < 20; i++) { world.now += 2000; pet.shy(world); }
+  assert.equal(went.length, 0);
+});
+
+test('прижат курсором к краю: уходит на другое место подальше от курсора, в том же окне', () => {
+  const { world, pet, went } = scene({ at: { x: 170, y: 600 } });
+  world.cursor = { x: 200, y: 540 };
+  pet.stepAside(world);
+  assert.equal(went[0].hwnd, 1);
+  assert.ok(Math.abs(went[0].x - 200) > 190);
+});
+
+test('бросили мышкой: на прежнее место нельзя, пока окно не откроют заново', () => {
+  const { world, pet } = scene({ at: { x: 500, y: 600 } });
+  pet.keep = 1;
+  pet.nest = { x: 500, y: 600 };
+  pet.banned = [{ hwnd: 1, x: 400, y: 500, r: 270, at: Date.now() }]; // относительно окна: на экране это 500, 600
+  for (let i = 0; i < 40; i++) {
+    const near = pet.nearSpot(world);
+    assert.ok(Math.hypot(near.x - 500, near.y - 600) >= 270 && Math.hypot(near.x - 500, near.y - 600) < 420, 'рядом, но не там же');
+    const any = pet.findSpot(world, null);
+    assert.ok(Math.hypot(any.x - 500, any.y - 600) >= 270);
+  }
+  world.windows[0].left += 1000; world.windows[0].right += 1000;
+  assert.equal(pet.bans(world)[0].x, 1500, 'окно сдвинули, и запрет вместе с ним');
+  world.front = 2; world.lookFocus();
+  assert.equal(pet.keep, null);
+  assert.equal(pet.banned.length, 1, 'открыли другое окно: запрет ещё действует');
+  world.front = 1; world.lookFocus();
+  assert.equal(pet.banned.length, 0);
+});
+
+test('упал на занятое: ищет место рядом с падением, а не бежит обратно в рабочее окно', () => {
+  const { world, pet } = scene({ at: { x: 2000, y: 400 } });
+  pet.keep = 1;
+  pet.nest = { x: 2000, y: 400 };
+  for (let i = 0; i < 20; i++) { const s = pet.refuge(world); assert.ok(s.x > 1280 && Math.hypot(s.x - 2000, s.y - 400) < 450, `${s.x}, ${s.y}`); }
+  assert.equal(pet.keep, 1);
+});
+
+test('окно сменилось, пока шёл: понимает, что идёт не туда, и берёт новую цель', () => {
+  const { world, pet } = scene();
+  Object.assign(pet, { goal: { x: 2000, y: 700 }, goalSize: 160, heading: 2 });
+  assert.ok(pet.astray(world));
+  assert.equal(pet.aim(world).spot.hwnd, 1);
+  world.focus.since = world.scanAt;
+  assert.equal(pet.aim(world), null, 'окно ещё не показалось');
+  pet.goal = { x: 300, y: 600 };
+  assert.ok(!pet.astray(world), 'цель и так в новом окне');
+  Object.assign(pet, { goal: { x: 2000, y: 700 }, heading: 2, keep: 1 });
+  assert.ok(!pet.astray(world), 'посадили мышкой');
 });

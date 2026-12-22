@@ -215,6 +215,7 @@ function stale(x, y, avoid, reach) {
 
 function scoreSpot(g, s, ctx, rnd) {
   let score = rnd() * 14 - 50 * heatAt(g, s) - 55 * stale(s.x, s.y, ctx.avoid, ctx.reach);
+  if (ctx.close) return score - 300 * (Math.hypot(s.x - ctx.close.x, s.y - ctx.close.y) / (Math.hypot(g.cols, g.rows) * g.px));
   if (s.edge) score += 16;
   const pad = Math.max(2, s.cw >> 1);
   const c0 = Math.max(0, s.c - pad);
@@ -238,9 +239,10 @@ function scoreSpot(g, s, ctx, rnd) {
  * Лучшее место. sizes: варианты роста от большего к меньшему, ratio: ширина / рост.
  * Всегда что-то возвращает: если пусто нигде нет, берёт наименее занятый участок у нижнего края.
  * avoid: где сидел недавно. Если есть куда, сядет в другое место, пусть даже став чуть меньше.
+ * close: главное, чтобы поближе к этой точке. banned: сюда нельзя, круги { x, y, r }.
  * only: искать только внутри этого окна. Тогда, если места нет, вернёт null. prefer: к какой точке тянуться.
  */
-function chooseSpot(g, { sizes, ratio, taken = [], from, cursor, friend, prefer, only = 0, avoid = [], rnd = Math.random }) {
+function chooseSpot(g, { sizes, ratio, taken = [], from, cursor, friend, prefer, only = 0, avoid = [], banned = [], close = null, rnd = Math.random }) {
   const reach = sizes[0] * 3.5;
   let backup = null; // место есть, но беспокойное или приевшееся: вдруг поменьше ростом найдётся получше
   let backupRank = -Infinity;
@@ -251,12 +253,13 @@ function chooseSpot(g, { sizes, ratio, taken = [], from, cursor, friend, prefer,
     for (const s of findSpots(g, w, h)) {
       if (only && hwndOf(g, s.zone) !== only) continue;
       if (taken.some((t) => overlaps(s.x, s.y, w, h, t, 6))) continue;
-      const score = scoreSpot(g, s, { from, cursor, friend, prefer, avoid, reach }, rnd);
+      if (banned.some((b) => Math.hypot(s.x - b.x, s.y - b.y) < b.r)) continue;
+      const score = scoreSpot(g, s, { from, cursor, friend, prefer, avoid, reach, close }, rnd);
       if (score > bestScore) { bestScore = score; best = s; }
     }
     if (!best) continue;
     const spot = { x: best.x, y: best.y, size: h, edge: best.edge, hwnd: hwndOf(g, best.zone), crowded: false, score: bestScore };
-    if (heatAt(g, best) < 0.35 && stale(best.x, best.y, avoid, reach) < 0.35) return spot;
+    if (!close && heatAt(g, best) < 0.35 && stale(best.x, best.y, avoid, reach) < 0.35) return spot;
     const rank = bestScore + 60 * (h / sizes[0]);
     if (rank > backupRank) { backupRank = rank; backup = spot; }
   }

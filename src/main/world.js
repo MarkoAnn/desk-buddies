@@ -37,6 +37,7 @@ class World {
     this.mover = new Mover();
     this.ghost = 0.3; // видимость персонажа над текстом
     this.front = 0; // окно на переднем плане
+    this.menu = false; // открыто меню персонажа
     this.focus = null; // { hwnd, since }: окно, в котором человек работает
     this.idle = 0; // сколько секунд никто не трогает мышь и клавиатуру
     this.calm = 0; // сколько снимков подряд ничего не менялось
@@ -188,6 +189,7 @@ class World {
       const { scale } = this.screenAt((w.left + w.right) / 2, (w.top + w.bottom) / 2);
       if (w.right - w.left > 360 * scale && w.bottom - w.top > 240 * scale) {
         this.focus = { hwnd: w.hwnd, since: Date.now() };
+        for (const p of this.pets) p.opened(w.hwnd);
         this.requestScan(SETTLE + 20);
       }
     }

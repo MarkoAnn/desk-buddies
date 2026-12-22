@@ -13,7 +13,7 @@ const SCENES = [
 ];
 const FREE = new Set(['idle', 'sit', 'look', 'happy', 'eat', 'dance']);
 
-const calm = (p) => p.mode === 'rest' && FREE.has(p.act) && !p.corner && !p.crowded && !p.doubt && !p.snooze && !p.leaving && p.alpha > 0.6;
+const calm = (p) => p.mode === 'rest' && FREE.has(p.act) && !p.corner && !p.crowded && !p.doubt && p.keep == null && !p.snooze && !p.leaving && p.alpha > 0.6;
 
 /** Свободное место вплотную к host, где поместится guest. */
 function beside(world, guest, host) {

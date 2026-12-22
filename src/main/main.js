@@ -6,7 +6,7 @@ const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, nativeImage, screen, cl
 const arg = (name) => { const a = process.argv.find((x) => x.startsWith(`--${name}=`)); return a ? a.slice(name.length + 3) : null; };
 const profile = arg('profile-dir'); // отдельный профиль нужен, чтобы запустить две копии для проверки
 if (profile) app.setPath('userData', path.resolve(profile));
-if (!app.requestSingleInstanceLock()) app.exit(0);
+if (!app.requestSingleInstanceLock() || process.argv.includes('--quit')) app.exit(0);
 
 require('./log').keepLog(path.join(app.getPath('userData'), 'log.txt'));
 process.on('uncaughtException', (e) => console.error('непредвиденная ошибка:', e));
@@ -30,7 +30,7 @@ let away = false; let locked = false; let heardAt = 0;
 const toTell = []; const toRepeat = []; let tellAt = 0; // слова друга: ждут очереди и ждут человека
 let friendProfile = null; let servers = { up: 0, total: 0 }; let quitting = false;
 
-app.on('second-instance', () => openSettings());
+app.on('second-instance', (_e, argv) => { if (argv.includes('--quit')) app.quit(); else openSettings(); }); // --quit присылает установщик новой версии
 app.on('window-all-closed', () => { /* живём возле часов */ });
 
 app.whenReady().then(startUp).catch((e) => {
@@ -229,11 +229,13 @@ onPet('pet:failed', (p, m) => {
 onPet('pet:hover', (p, v) => p.setHover(Boolean(v)));
 onPet('pet:drag', (p, v) => { if (v) p.startDrag(world); else p.endDrag(world); });
 onPet('pet:poke', (p) => {
+  p.bothered = 0; // гладят, а не гонят
   if (p === me) { p.greet(Date.now(), 'happy'); p.say(['♥', 'мур', 'хи-хи', '✿', 'ой!'][Math.floor(Math.random() * 5)]); return; }
   sendEmote('wave');
 });
 onPet('pet:menu', (p) => {
   const name = friendProfile && (friendProfile.name || 'друг');
+  world.menu = true;
   Menu.buildFromTemplate([
     ...(name ? [
       { label: 'Помахать', click: () => sendEmote('wave') },
@@ -245,7 +247,7 @@ onPet('pet:menu', (p) => {
     { label: p === me ? 'Пересесть в другое место' : 'Пусть пересядет', click: () => p.stroll(world, true) },
     { label: 'Настройки', click: () => openSettings() },
     { label: 'Спрятать персонажей', click: () => showPets(false) },
-  ]).popup();
+  ]).popup({ callback: () => { world.menu = false; } });
 });
 
 // --- Значок возле часов ---
@@ -427,7 +429,7 @@ function writeDebug() {
     at: Date.now(), scans: world.scans, scanMs: world.scanMs, appears: world.appears || 0, paused: world.paused, menu: trayMenu().items.map((i) => (i.type === 'separator' ? '-' : `${i.type === 'checkbox' ? (i.checked ? '[x] ' : '[ ] ') : ''}${i.label}`)),
     screens: world.screens.map((s) => ({ rect: s.rect, work: s.work, scale: s.scale, fullscreen: s.fullscreen, scanned: Boolean(s.grid) })), explorer: world.explorer, servers,
     friend: friendProfile,
-stall: [delay.percentile(99) / 1e6, delay.max / 1e6], load: app.getAppMetrics().map((m) => [m.type, m.cpu.cumulativeCPUUsage, m.memory.workingSetSize, m.pid]), idle: world.idle, away, front: world.front, focus: world.focus, calm: world.calm, napping: world.napping, ghost: world.ghost, mover: world.mover.alive, pets: world.pets.map((p) => ({ who: p.who, mode: p.mode, act: p.act, alpha: p.alpha, snooze: p.snooze, dir: p.dir, share: p.share, under: p.under, keep: p.keep, seek: p.seek, doubt: p.doubt, stride: p.stride, pos: p.pos, size: p.size, base: p.base, corner: p.corner, crowded: p.crowded, caps: p.caps, wears: p.wears, hwnd: p.hwnd, visible: p.win.isVisible(), rect: native.frame(p.hwnd) })),
+stall: [delay.percentile(99) / 1e6, delay.max / 1e6], load: app.getAppMetrics().map((m) => [m.type, m.cpu.cumulativeCPUUsage, m.memory.workingSetSize, m.pid]), idle: world.idle, away, front: world.front, focus: world.focus, calm: world.calm, napping: world.napping, ghost: world.ghost, mover: world.mover.alive, pets: world.pets.map((p) => ({ who: p.who, mode: p.mode, act: p.act, alpha: p.alpha, snooze: p.snooze, dir: p.dir, share: p.share, under: p.under, keep: p.keep, seek: p.seek, heading: p.heading, banned: p.banned.length, doubt: p.doubt, stride: p.stride, pos: p.pos, size: p.size, base: p.base, corner: p.corner, crowded: p.crowded, caps: p.caps, wears: p.wears, hwnd: p.hwnd, visible: p.win.isVisible(), rect: native.frame(p.hwnd) })),
   };
   fs.writeFile(`${debugFile}.tmp`, JSON.stringify(data), () => fs.rename(`${debugFile}.tmp`, debugFile, () => {}));
 }
