@@ -24,6 +24,9 @@ const GetWindowLongW = user32.func('int32 __stdcall GetWindowLongW(intptr_t, int
 const WinEventProc = koffi.proto('void __stdcall WinEventProc(intptr_t, uint32, intptr_t, int32, int32, uint32, uint32)');
 const SetWinEventHook = user32.func('SetWinEventHook', 'intptr_t', ['uint32', 'uint32', 'intptr_t', koffi.pointer(WinEventProc), 'uint32', 'uint32', 'uint32']);
 const UnhookWinEvent = user32.func('bool __stdcall UnhookWinEvent(intptr_t)');
+const winmm = koffi.load('winmm.dll');
+const timeBeginPeriod = winmm.func('uint32 __stdcall timeBeginPeriod(uint32)');
+const timeEndPeriod = winmm.func('uint32 __stdcall timeEndPeriod(uint32)');
 const GetForegroundWindow = user32.func('intptr_t __stdcall GetForegroundWindow()');
 const GetCursorPos = user32.func('bool __stdcall GetCursorPos(_Out_ POINT*)');
 const SetWindowPos = user32.func('bool __stdcall SetWindowPos(intptr_t, intptr_t, int, int, int, int, uint32)');
@@ -151,6 +154,14 @@ function hideFromCapture(hwnd, hidden) {
   return SetWindowDisplayAffinity(hwnd, hidden ? 0x11 : 0);
 }
 
+/** Обычно таймеры Windows срабатывают с точностью 16 мс. Пока кто-то движется, просим точность 1 мс. */
+let fine = false;
+function fineTimer(on) {
+  if (on === fine) return;
+  fine = on;
+  if (on) timeBeginPeriod(1); else timeEndPeriod(1);
+}
+
 // --- Слежка за сдвигом окна. Windows зовёт нас сама, сразу после того как окно сдвинулось. ---
 
 const LOCATION_CHANGE = 0x800b;
@@ -181,6 +192,13 @@ function watch(hwnd, fn) {
   };
 }
 
+/** Зовёт fn, когда на передний план выходит другое окно (Alt+Tab, клик, новое окно). */
+function onForeground(fn) {
+  const cb = koffi.register(() => { try { fn(); } catch (e) { console.error('смена окна:', e); } }, koffi.pointer(WinEventProc));
+  const hook = SetWinEventHook(3, 3, 0, cb, 0, 0, 2);
+  return () => { if (hook) UnhookWinEvent(hook); koffi.unregister(cb); };
+}
+
 const isAlive = (h) => IsWindow(h) && IsWindowVisible(h) && !IsIconic(h) && !isCloaked(h);
 
-module.exports = { listWindows, fullscreenClass, listMonitors, frame, bounds, className, place, move, cursor, hideFromCapture, isAlive, watch, GetForegroundWindow, pidOf };
+module.exports = { listWindows, fullscreenClass, listMonitors, frame, bounds, className, place, move, cursor, hideFromCapture, isAlive, watch, onForeground, fineTimer, GetForegroundWindow, pidOf };

@@ -114,9 +114,42 @@ export async function loadActor(bytes, type) {
   }
   const ratio = fit(inner, box);
   const lift = flat ? {} : lifts(inner, mixer, clips);
+  const stride = flat ? 0 : strideOf(inner, mixer, clips);
   mixer.stopAllAction();
   mixer.setTime(0);
-  return { root, inner, mixer, clips, flat, ratio, lift };
+  return { root, inner, mixer, clips, flat, ratio, lift, stride };
+}
+
+/**
+ * С какой скоростью (ростов в секунду) должен идти персонаж, чтобы ступни не скользили по полу.
+ * Смотрим, как быстро стоящая на полу ступня уходит назад в анимации ходьбы. 0, если ног нет.
+ */
+function strideOf(inner, mixer, clips) {
+  if (!clips.walk) return 0;
+  const feet = [];
+  inner.traverse((o) => { if (o.isBone && /foot|^ff[._]?[lr]?|^ffb|toe|paw|hoof/i.test(o.name) && !/control|ik/i.test(o.name)) feet.push(o); });
+  if (!feet.length) return 0;
+  mixer.stopAllAction();
+  mixer.clipAction(clips.walk).reset().play();
+  const steps = 48;
+  const { duration } = clips.walk;
+  const track = feet.map(() => []);
+  const v = new THREE.Vector3();
+  for (let i = 0; i <= steps; i++) {
+    mixer.setTime((duration * i) / steps);
+    inner.updateMatrixWorld(true);
+    feet.forEach((f, k) => { v.setFromMatrixPosition(f.matrixWorld); track[k].push({ y: v.y, z: v.z }); });
+  }
+  const speeds = [];
+  for (const t of track) {
+    const low = Math.min(...t.map((p) => p.y));
+    const high = Math.max(...t.map((p) => p.y));
+    if (high - low < 0.01) continue;
+    for (let i = 1; i < t.length; i++) if (t[i].y < low + (high - low) * 0.22 && t[i - 1].y < low + (high - low) * 0.22) speeds.push(((t[i - 1].z - t[i].z) * steps) / duration);
+  }
+  speeds.sort((a, b) => a - b);
+  const mid = speeds[speeds.length >> 1] || 0;
+  return mid > 0.1 ? mid : 0;
 }
 
 export const TILT = 0.2; // камера смотрит чуть сверху
@@ -125,7 +158,7 @@ const cosT = Math.cos(TILT);
 
 /** Поворот к зрителю. Кто умеет ложиться, спит боком, а не ногами вперёд. */
 export function yawFor(act, clips) {
-  if (act === 'walk' || act === 'jump') return 1.15;
+  if (act === 'walk' || act === 'jump' || act === 'crouch') return 1.15;
   return act === 'sleep' && clips.lieDown ? 1.35 : 0.38;
 }
 
@@ -214,7 +247,7 @@ export class Performer {
     this.onEnd = null;
     const idle = () => this.play('idle');
     switch (act) {
-      case 'walk': if (!this.play('walk')) idle(); break;
+      case 'walk': if (!this.play('walk', { speed: this.pace || 1 })) idle(); break;
       case 'sit':
         if (this.has('sitDown')) { this.play('sitDown', { once: true }); this.onEnd = () => this.act === 'sit' && this.play('sit', { fade: 0.1 }); } else if (!this.play('sit')) idle();
         break;
@@ -222,7 +255,7 @@ export class Performer {
         if (this.has('lieDown')) { this.play('lieDown', { once: true }); this.onEnd = () => this.act === 'sleep' && this.play('sleep', { fade: 0.1, speed: 0.7 }); } else if (!this.play('sleep', { speed: 0.5 })) idle();
         break;
       case 'jump': if (!this.play('air')) idle(); break;
-      case 'idle': case 'pulled': case 'drag': case 'fall': case 'flop': idle(); break; // остальное сделает рэгдолл
+      case 'idle': case 'crouch': case 'pulled': case 'drag': case 'fly': case 'flop': idle(); break; // остальное сделает рэгдолл
       default: if (!this.play(act)) idle();
     }
   }
@@ -244,11 +277,9 @@ export class Performer {
       case 'work': case 'look': case 'eat': if (!own(this.act)) rx = Math.max(0, Math.sin(t * 3)) * 0.18; break;
       case 'sit': if (!own('sit')) { sy = 0.88; sx = 1.05; } break;
       case 'sleep': if (!own('sleep')) { const b = Math.sin(t * 1.5) * 0.025; sy = 0.74 + b; sx = 1.12 - b; } break;
-      case 'jump': sy = 1.06; sx = 0.96; break;
       default:
     }
     y += this.actor.lift[this.act] || 0;
-    if (this.land > 0) { this.land -= dt; const k = Math.sin((this.land / 0.25) * Math.PI) * 0.2; sy -= k; sx += k * 0.6; }
     const k = Math.min(1, dt * 14);
     g.position.y += (y - g.position.y) * (this.act === 'walk' ? 1 : k);
     g.rotation.z += (rz - g.rotation.z) * k;
@@ -256,7 +287,11 @@ export class Performer {
     g.scale.set(g.scale.x + (sx - g.scale.x) * k, g.scale.y + (sy - g.scale.y) * k, g.scale.z + (sx - g.scale.z) * k);
   }
 
-  bounce() { this.land = 0.25; }
+  /** Скорость шагов: подстраиваем под то, как быстро персонаж идёт на самом деле. */
+  setPace(v) {
+    this.pace = v;
+    if (this.act === 'walk' && this.current) this.current.timeScale = v;
+  }
 }
 
 export function addLights(scene) {

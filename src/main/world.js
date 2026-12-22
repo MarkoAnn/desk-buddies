@@ -4,7 +4,7 @@ const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const native = require('./native');
 const space = require('./space');
-const { Tether } = require('./tether');
+const { Mover } = require('./mover');
 
 const SHRINK = 4;
 const SCAN_EVERY = 2500;
@@ -29,16 +29,19 @@ class World {
     this.scans = 0;
     this.scanMs = 0;
     this.cursor = native.cursor();
-    this.tether = new Tether();
+    this.cursorAt = 0; // когда курсор последний раз двигался
+    this.mover = new Mover();
+    this.ghost = 0.3; // видимость персонажа над текстом
+    this.front = 0; // окно на переднем плане
     this.lookScreens();
   }
 
   start() {
     this.running = true;
-    this.tether.start();
+    this.mover.start();
+    this.stopFront = native.onForeground(() => this.glance());
     this.worker = new Worker(path.join(__dirname, 'scan-worker.js').replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep));
     this.worker.on('error', (e) => { console.error('снимок экрана:', e); this.worker = null; });
-    this.last = performance.now();
     this.lookTimer = setInterval(() => this.look(), 120);
     this.look();
     this.loop();
@@ -46,8 +49,10 @@ class World {
 
   async stop() {
     this.running = false;
-    for (const p of this.pets) p.unpin();
-    await this.tether.stop();
+    if (this.stopFront) this.stopFront();
+    native.fineTimer(false);
+    for (const p of this.pets) p.untie();
+    await this.mover.stop();
     clearInterval(this.lookTimer);
     clearTimeout(this.loopTimer);
     if (this.worker) await this.worker.terminate();
@@ -87,18 +92,38 @@ class World {
 
   loop() {
     if (!this.running) return;
-    const t = performance.now();
-    const dt = Math.min(0.1, (t - this.last) / 1000);
-    this.last = t;
     this.now = Date.now();
-    this.cursor = native.cursor();
+    const c = native.cursor();
+    if (c.x !== this.cursor.x || c.y !== this.cursor.y) this.cursorAt = this.now;
+    this.cursor = c;
     let fast = false;
     for (const p of this.pets) {
-      try { p.tick(this, dt); p.sendCursor(this); } catch (e) { console.error('персонаж:', e); }
-      if (p.busyMoving || p.hover) fast = true;
+      try { p.tick(this); p.sendCursor(this.cursor, this.catchMouse && p.alpha > 0.6); } catch (e) { console.error('персонаж:', e); }
+      if (p.moving || p.hover) fast = true;
     }
     if (this.now - this.windowMovedAt < 600) fast = true;
-    this.loopTimer = setTimeout(() => this.loop(), fast ? 8 : 70);
+    native.fineTimer(fast);
+    this.loopTimer = setTimeout(() => this.loop(), fast ? 6 : 70);
+  }
+
+  /** Не ждать следующего ленивого шага. */
+  wake() {
+    clearTimeout(this.loopTimer);
+    this.loopTimer = setTimeout(() => this.loop(), 0);
+  }
+
+  /** Верхнее окно в этой точке, 0 для рабочего стола. По списку окон, без снимка. */
+  windowAt(x, y) {
+    const w = this.windows.find((b) => inside(b, x, y));
+    return w ? w.hwnd : 0;
+  }
+
+  /** На переднем плане другое окно: сразу смотрим, не закрыли ли персонажи что-то важное. */
+  glance() {
+    this.windows = native.listWindows(this.ownPids, this.friendlyWindows);
+    this.front = native.GetForegroundWindow();
+    for (const p of this.pets) p.glance(this);
+    this.wake();
   }
 
   /** Какие окна открыты и не идёт ли где-то что-то на весь экран. */
@@ -111,6 +136,8 @@ class World {
     const mark = windows.map((w) => `${w.hwnd}:${w.left},${w.top},${w.right},${w.bottom}`).join('|');
     if (mark !== this.mark) { this.mark = mark; this.requestScan(350); }
     this.windows = windows;
+    this.front = native.GetForegroundWindow();
+    for (const p of this.pets) p.glance(this);
     this.lookFullscreen(windows);
     this.lookExplorer(windows);
     if (Date.now() >= this.nextScan && !this.scanning && Date.now() - this.windowMovedAt > 250 && this.screens.some((s) => !s.fullscreen)) this.scan();
@@ -134,8 +161,7 @@ class World {
   }
 
   lookExplorer(windows) {
-    const front = native.GetForegroundWindow();
-    const w = windows.find((x) => x.hwnd === front);
+    const w = windows.find((x) => x.hwnd === this.front);
     const screen = w && w.cls === EXPLORER ? this.screenAt((w.left + w.right) / 2, (w.top + w.bottom) / 2) : null;
     const fits = screen && !screen.fullscreen && w.right - w.left > 420 * screen.scale && w.bottom - w.top > 260 * screen.scale;
     if (fits) {
@@ -149,7 +175,7 @@ class World {
     if (!this.explorer) return;
     // Небольшая пауза, чтобы не скакать туда-сюда при быстром переключении окон.
     if (!this.leftExplorerAt) { this.leftExplorerAt = Date.now(); return; }
-    if (Date.now() - this.leftExplorerAt < 900) return;
+    if (Date.now() - this.leftExplorerAt < 550) return;
     this.explorer = null;
     this.leftExplorerAt = 0;
     for (const p of this.pets) p.leaveCorner(this);
@@ -160,7 +186,7 @@ class World {
 
   refreshPets() {
     const room = this.screens.some((s) => !s.fullscreen);
-    for (const p of this.pets) if (p.wanted && room && !this.paused) p.appear(this); else p.vanish();
+    for (const p of this.pets) if (p.wanted && room && !this.paused) p.appear(this); else if (!p.leaving) p.vanish();
   }
 
   // --- Снимки ---

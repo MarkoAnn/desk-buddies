@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { loadActor, Performer, addLights, TILT, yawFor } from './actor.js';
 import { Ragdoll } from './ragdoll.js';
+import { Gaze } from './gaze.js';
 
 const api = window.pet;
 const canvas = document.getElementById('view');
@@ -41,8 +42,10 @@ const shadow = (() => {
 
 let performer = null;
 let doll = null;
-let state = { act: 'idle', dir: 1, size: 1, visible: true };
-let shown = { size: 0.001, yaw: 0 };
+let gaze = null;
+let state = { act: 'idle', dir: 1, size: 1, visible: false, alpha: 0, fade: 0, pace: 1, snap: 0 };
+const shown = { size: 1, yaw: 0, yawSpeed: 0, alpha: 0 };
+const fade = { from: 0, to: 0, t: 1, ms: 1 };
 let loadId = 0;
 
 function resize() {
@@ -73,26 +76,34 @@ api.onModel(async ({ bytes, type }) => {
   performer = new Performer(actor);
   doll = new Ragdoll(actor, body);
   doll.setAct(state.act);
+  gaze = new Gaze(actor);
   stage.add(actor.root);
   shown.size = 0.001; // новый персонаж мило вырастает из точки
+  performer.setPace(state.pace);
   performer.set(state.act);
-  api.ready({ clips: Object.keys(actor.clips), ratio: actor.ratio });
+  api.ready({ clips: Object.keys(actor.clips), ratio: actor.ratio, stride: actor.stride });
 });
 
 api.onState((s) => {
-  const landed = (state.act === 'jump' || state.act === 'fall') && !['jump', 'fall', 'drag', 'pulled', 'flop'].includes(s.act);
+  const landed = state.act === 'jump' && !['jump', 'drag', 'fly', 'flop'].includes(s.act);
+  if (s.alpha !== state.alpha) Object.assign(fade, { from: shown.alpha, to: s.alpha, t: 0, ms: Math.max(1, s.fade) });
+  if (s.snap !== state.snap) { shown.size = s.size; shown.yaw = s.dir * yawFor(s.act, performer ? performer.actor.clips : {}); shown.yawSpeed = 0; }
   state = { ...state, ...s };
   if (performer) {
+    performer.setPace(state.pace);
     performer.set(state.act);
     doll.setAct(state.act);
-    if (landed) performer.bounce();
+    if (landed) doll.hit('floor', 0, 7);
   }
   if (s.name !== undefined) nameTag.textContent = s.name;
+  if (state.alpha < 0.6) bubble.classList.remove('on');
 });
 
 // Окошко сдвинули: тело об этом узнаёт и отстаёт по инерции.
 api.onShift(({ x, y }) => { if (doll) doll.shift(x, -y); });
 api.onGrab(({ x, y }) => { if (doll) doll.grab(x, y); });
+api.onImpact(({ kind, vx, vy }) => { if (doll) doll.hit(kind, vx, vy); });
+api.onLook((p) => { if (gaze) gaze.look(p); });
 
 let bubbleTimer = 0;
 api.onSay(({ text, ms }) => {
@@ -111,7 +122,7 @@ api.onCursor((p) => { probe = p; });
 function readProbe() {
   if (dragging) return;
   let hit = false;
-  if (probe && state.visible) {
+  if (probe && state.visible && state.alpha > 0.6) {
     const gl = renderer.getContext();
     const x = Math.round((probe.x / probe.w) * gl.drawingBufferWidth);
     const y = gl.drawingBufferHeight - Math.round((probe.y / probe.h) * gl.drawingBufferHeight);
@@ -146,39 +157,67 @@ window.addEventListener('blur', release);
 window.addEventListener('contextmenu', (e) => { e.preventDefault(); api.menu(); });
 
 // --- Кадры ---
+
+const AIR = new Set(['jump', 'fly', 'drag', 'pulled']);
+const CALM = new Set(['sleep', 'sit']);
+const LOOKS = new Set(['idle', 'sit', 'work', 'wave']);
+
+/** Сколько миллисекунд должно пройти между кадрами: когда персонаж движется, рисуем плавно, а когда сидит, бережём компьютер. */
+function pause() {
+  if (doll && doll.awake) return 4;
+  if (AIR.has(state.act) || state.act === 'walk' || state.act === 'crouch' || fade.t < 1 || Math.abs(shown.yawSpeed) > 0.05 || (gaze && gaze.busy)) return 9;
+  return CALM.has(state.act) ? 40 : 30;
+}
+
 let last = performance.now();
 let zzz = 0;
+let blank = false;
 function frame(now) {
   requestAnimationFrame(frame);
-  // Обычно хватает 30 кадров в секунду, а когда персонаж болтается, рисуем плавно.
-  if (now - last < (doll && doll.awake ? 6 : 30)) return;
+  if (now - last < pause()) return;
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  const want = state.visible ? state.size : 0;
-  shown.size += (want - shown.size) * Math.min(1, dt * 9);
-  if (!state.visible && shown.size < 0.01) { renderer.clear(); hover && api.hover(false); hover = false; return; }
 
+  if (fade.t < 1) {
+    fade.t = Math.min(1, fade.t + (dt * 1000) / fade.ms);
+    shown.alpha = fade.from + (fade.to - fade.from) * fade.t * fade.t * (3 - 2 * fade.t);
+    canvas.style.opacity = nameTag.style.opacity = shown.alpha.toFixed(3);
+  }
+  if (shown.alpha < 0.004) {
+    if (!blank) { blank = true; renderer.clear(); if (hover) api.hover(false); hover = false; }
+    if (!state.visible) return;
+  } else blank = false;
+
+  shown.size += (state.size - shown.size) * (1 - Math.exp(-dt * 10));
   const flat = performer && performer.actor.flat;
   const yaw = flat ? 0 : state.dir * yawFor(state.act, performer ? performer.actor.clips : {});
-  shown.yaw += (yaw - shown.yaw) * Math.min(1, dt * 8);
+  // Поворот на пружине: мягко начинается и мягко заканчивается.
+  const n = Math.max(1, Math.ceil(dt / 0.01));
+  for (let i = 0; i < n; i++) {
+    shown.yawSpeed += (120 * (yaw - shown.yaw) - 21 * shown.yawSpeed) * (dt / n);
+    shown.yaw += shown.yawSpeed * (dt / n);
+  }
   stage.rotation.y = shown.yaw;
   const k = Math.max(0.001, shown.size);
-  stage.scale.set(flat && state.dir < 0 ? -k : k, k, k);
-  const air = ['jump', 'fall', 'drag', 'pulled'].includes(state.act);
-  shadow.scale.setScalar(k);
-  shadow.material.opacity += ((air ? 0 : 1) - shadow.material.opacity) * Math.min(1, dt * 12);
+  const squash = doll ? doll.squash : 0;
+  const wide = k * (1 - squash * 0.5);
+  stage.scale.set(flat && state.dir < 0 ? -wide : wide, k * (1 + squash), wide);
+  shadow.scale.setScalar(k * (1 - squash * 0.4));
+  shadow.material.opacity += ((AIR.has(state.act) ? 0 : 1) - shadow.material.opacity) * (1 - Math.exp(-dt * 13));
 
   if (performer) {
     doll.restore();
+    gaze.restore();
     performer.update(dt);
-    doll.step(Math.min(dt, 0.04), k);
+    gaze.step(dt, shown.yaw, LOOKS.has(state.act) && doll.weight < 0.2);
+    doll.step(Math.min(dt, 0.05), k);
   }
   renderer.render(scene, camera);
   readProbe();
 
   const headY = (FOOT + Math.min(k * 1.12, TALL - FOOT - 0.16)) / TALL;
   bubble.style.bottom = `${headY * 100}%`;
-  if (state.act === 'sleep') {
+  if (state.act === 'sleep' && state.alpha > 0.6) {
     zzz += dt;
     if (zzz > 6) { zzz = 0; bubble.textContent = 'z z z'; bubble.classList.add('on'); clearTimeout(bubbleTimer); bubbleTimer = setTimeout(() => bubble.classList.remove('on'), 2400); }
   } else zzz = 3;

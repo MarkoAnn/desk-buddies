@@ -1,113 +1,60 @@
 'use strict';
-// Один персонаж: его окошко и поведение. Координаты: точка под ногами, физические пиксели.
-const path = require('node:path');
-const { BrowserWindow } = require('electron');
+// Поведение персонажа: где стоять, куда идти, как не мешать. Само движение и окошко живут в body.js.
+const { Body } = require('./body');
 const native = require('./native');
 const space = require('./space');
+const { clock, stay, walk, hop, endOf } = require('./path');
+const { plan, throwSpeed } = require('./flight');
 
-// Окно больше самого персонажа: сверху место для облачка, снизу для тени. То же самое в src/pet/preload.js
-const FRAME = { WIDE: 1.9, TALL: 1.75, FOOT: 0.2 };
 const STEPS = [1, 0.8, 0.63, 0.5];
+const NEAR = 3.2; // прыгаем не дальше стольких своих ростов, а дальше уходим и появляемся там
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
+const ramp = (v, a, b) => { const k = Math.max(0, Math.min(1, (v - a) / (b - a))); return k * k * (3 - 2 * k); };
 
-class Pet {
-  constructor(who) {
-    this.who = who; // 'me' или 'friend'
-    this.userSize = 190; // рост из настроек, без учёта масштаба монитора
-    this.base = 190; // он же в пикселях монитора, где персонаж сейчас
-    this.size = 190;
-    this.home = null; // монитор, на котором стоит
-    this.ratio = 0.8; // ширина относительно роста, у каждой модели своя
-    this.pos = { x: 0, y: 0 };
-    this.mode = 'hidden'; // hidden | rest | walk | jump | fall | drag
-    this.act = 'idle';
-    this.dir = -1;
+class Pet extends Body {
+  constructor(who, mover) {
+    super(who, mover);
     this.until = 0;
     this.moveAfter = 0;
-    this.strikes = 0;
-    this.attach = null;
-    this.corner = false;
-    this.caps = [];
-    this.hover = false;
-    this.sent = '';
-    this.name = '';
+    this.badSince = 0; // с какого момента место под ногами занято
+    this.doubt = 0; // когда под нами сменилось окно, а нового снимка ещё нет
+    this.under = null; // чьё окно было под нами
+    this.crowded = false; // свободного места не нашлось вообще
+    this.corner = false; // сидит в Проводнике
     this.wanted = false; // должен ли вообще быть на экране
-    this.lag = { x: 0, y: 0, at: 0 }; // сдвиги, о которых ещё не знает рэгдолл
-    this.tug = 0; // сколько пикселей протащили вместе с окном
-
-    const win = new BrowserWindow({
-      width: 200, height: 200, show: false, frame: false, transparent: true, resizable: true, movable: false,
-      minimizable: false, maximizable: false, fullscreenable: false, focusable: false, skipTaskbar: true,
-      hasShadow: false, thickFrame: false, alwaysOnTop: true, title: 'Desk Buddies', backgroundColor: '#00000000',
-      webPreferences: { preload: path.join(__dirname, '../pet/preload.js'), contextIsolation: true, sandbox: true, backgroundThrottling: false },
-    });
-    this.win = win;
-    this.hwnd = Number(win.getNativeWindowHandle().readBigInt64LE());
-    win.setAlwaysOnTop(true, 'screen-saver');
-    win.setIgnoreMouseEvents(true);
-    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    win.webContents.on('will-navigate', (e) => e.preventDefault());
-    this.loaded = win.loadFile(path.join(__dirname, '../pet/pet.html'));
+    this.setStride(0);
+    this.caps = [];
+    this.places = new Map(); // любимые места в окнах, чтобы возвращаться на них
+    this.share = 0;
+    this.tug = 0;
   }
 
-  get width() { return this.size * this.ratio; }
-  get visible() { return this.mode !== 'hidden'; }
-  get busyMoving() { return this.mode === 'walk' || this.mode === 'jump' || this.mode === 'fall' || this.mode === 'drag'; }
+  /** own: скорость, при которой ступни не скользят (ростов в секунду), 0 у безногих. Коротконогие семенят быстрее. */
+  setStride(own) {
+    this.gait = own ? Math.max(1, Math.min(1.7, 0.55 / own)) : 1;
+    this.stride = own ? Math.min(1.1, own * this.gait) : 0.6;
+  }
+
   sizes(scale) { return STEPS.map((k) => Math.max(Math.round(64 * scale), Math.round(this.userSize * scale * k))); }
+  halfSize(scale) { return Math.max(64 * scale, (this.userSize * scale) / 2); }
   box() { const p = this.goal || this.pos; const s = this.goalSize || this.size; return { x: p.x, y: p.y, w: s * this.ratio, h: s }; }
+  other(world) { return world.pets.find((p) => p !== this && p.visible); }
 
-  async setModel(bytes, type) {
-    await this.loaded;
-    this.win.webContents.send('model', { bytes: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), type });
-  }
-
-  setUserSize(v) {
-    const k = v / this.userSize;
-    this.userSize = v;
-    this.size *= k;
-    if (this.goalSize) this.goalSize *= k;
-    if (this.jump) this.jump.size *= k;
-    this.base = Math.round(v * (this.home ? this.home.scale : 1));
-    this.placeWindow(true);
+  setMode(mode, act) {
+    this.mode = mode;
+    this.act = act || { walk: 'walk', hop: 'crouch', slip: 'walk', fly: 'fly', drag: 'drag' }[mode] || 'idle';
     this.sync();
   }
 
-  /** Перешли на другой монитор: у него может быть свой масштаб, и Windows могла сама поменять размер окна. */
-  settleOn(screen) {
-    // В Проводнике рост зависит только от масштаба монитора, поэтому меняется вместе с ним.
-    if (this.corner && this.home && this.mode === 'rest') this.size *= screen.scale / this.home.scale;
-    this.home = screen;
-    this.base = Math.round(this.userSize * screen.scale);
-    this.placeWindow(true);
-    this.sync();
-    clearTimeout(this.fixTimer);
-    this.fixTimer = setTimeout(() => { if (!this.win.isDestroyed()) this.placeWindow(true); }, 120);
-  }
-
-  say(text, ms) { if (this.visible) this.win.webContents.send('say', { text, ms }); }
-
-  sync() {
-    const s = { act: this.act, dir: this.dir, size: this.size / this.base, visible: this.visible, name: this.name };
-    const key = JSON.stringify(s);
-    if (key === this.sent) return;
-    this.sent = key;
-    this.win.webContents.send('state', s);
-  }
-
-  /** Левый верхний угол окошка для текущего места. */
-  topLeft() {
-    const w = Math.round(this.base * FRAME.WIDE);
-    const h = Math.round(this.base * FRAME.TALL);
-    return { x: Math.round(this.pos.x - w / 2), y: Math.round(this.pos.y - h + this.base * FRAME.FOOT), w, h };
-  }
-
-  placeWindow(resize = false) {
-    const { x, y, w, h } = this.topLeft();
-    this.rect = { x, y, w, h };
-    if (resize) native.place(this.hwnd, x, y, w, h); else native.move(this.hwnd, x, y);
-    if (resize && this.tied) this.tie();
+  rest(now, act = 'idle', sec = rand(2, 5)) {
+    this.goal = null;
+    this.goalSize = 0;
+    this.tug = 0;
+    this.pace = 1;
+    this.setMode('rest', act);
+    this.until = now + sec * 1000;
   }
 
   // --- Появление и исчезновение ---
@@ -117,45 +64,57 @@ class Pet {
     world.appears = (world.appears || 0) + 1;
     clearTimeout(this.hideTimer);
     const spot = this.findSpot(world, null);
-    this.size = spot.size;
-    this.pos = { x: spot.x, y: spot.y };
     this.home = spot.screen;
     this.base = Math.round(this.userSize * spot.screen.scale);
-    this.mode = 'rest';
-    this.settle(spot, world);
-    this.act = 'wave';
-    this.until = world.now + 2500;
-    this.placeWindow(true);
+    this.size = spot.size;
+    this.pos = { x: spot.x, y: spot.y };
+    this.path = stay(spot.x, spot.y);
+    this.alpha = 0;
+    this.fade = 0;
+    this.mode = 'slip';
+    this.resize();
     this.win.showInactive();
-    this.placeWindow(true);
-    this.sync();
+    this.resize();
+    this.come(world, spot, () => { this.settle(spot, world); this.rest(world.now, 'wave', 2.5); });
   }
 
+  /** Быстро пропасть: например, начался фильм на весь экран. */
   vanish() {
     if (!this.visible) return;
-    this.unpin();
-    this.mode = 'hidden';
+    this.untie();
+    this.setHover(false);
     this.goal = null;
     this.goalSize = 0;
+    this.grip = null;
+    this.done = null;
     this.corner = false;
-    this.setHover(false);
+    this.fadeTo(0, 260);
+    this.mode = 'hidden';
+    this.freeze();
     this.sync();
     clearTimeout(this.hideTimer);
-    this.hideTimer = setTimeout(() => { if (!this.visible && !this.win.isDestroyed()) this.win.hide(); }, 700);
+    this.hideTimer = setTimeout(() => { if (!this.visible && !this.win.isDestroyed()) this.win.hide(); }, 420);
   }
 
-  destroy() {
-    this.unpin();
-    clearTimeout(this.hideTimer);
-    clearTimeout(this.fixTimer);
-    if (!this.win.isDestroyed()) this.win.destroy();
+  /** Попрощаться и уйти не спеша: друг выключил компьютер. */
+  depart(world) {
+    if (!this.visible || this.leaving) return;
+    if (this.mode !== 'rest' || this.alpha < 0.5) { this.vanish(); return; }
+    this.leaving = true;
+    this.say('пока!', 1400);
+    this.rest(world.now, 'wave', 9);
+    setTimeout(() => {
+      if (this.wanted || !this.visible) { this.leaving = false; return; }
+      const gone = () => { this.leaving = false; this.vanish(); };
+      if (this.mode !== 'rest') gone(); else this.go(world, null, gone);
+    }, 1500);
   }
 
   // --- Выбор места ---
 
   /** Лучшее место среди всех мониторов. Обычно остаёмся на своём, а при wander тянет на случайный. */
   findSpot(world, from, wander = false) {
-    const other = world.pets.find((p) => p !== this && p.visible);
+    const other = this.other(world);
     const screens = world.openScreens();
     const lure = wander ? pick(screens) : null;
     let best = null;
@@ -173,242 +132,383 @@ class Pet {
     return best;
   }
 
+  /** Прошлое место в том окне, которое сейчас впереди: переключились туда и обратно, а персонаж сидит, где сидел. */
+  recall(world) {
+    const front = world.windows.find((w) => w.hwnd === world.front);
+    const p = front && this.places.get(front.hwnd);
+    if (!p) return null;
+    const x = (p.right ? front.right : front.left) + p.dx;
+    const y = (p.low ? front.bottom : front.top) + p.dy;
+    const screen = world.screenAt(x, y - 1);
+    const g = screen.grid;
+    const w = p.size * this.ratio;
+    const other = this.other(world);
+    if (!g || screen.fullscreen || space.hwndAt(g, x, y - p.size / 2) !== front.hwnd || !space.stillFree(g, x, y, w, p.size)) return null;
+    if (other && space.overlaps(x, y, w, p.size, other.box(), 4)) return null;
+    return { x, y, size: p.size, hwnd: front.hwnd, crowded: false, screen };
+  }
+
+  remember(world) {
+    const a = this.attach;
+    const w = a && !this.corner && world.windows.find((v) => v.hwnd === a.hwnd);
+    if (!w || space.roofUnder(world.gridFor(this), this.pos.x, this.pos.y) === a.hwnd) return;
+    this.places.delete(a.hwnd);
+    this.places.set(a.hwnd, { right: a.right, low: a.low, dx: this.pos.x - (a.right ? w.right : w.left), dy: this.pos.y - (a.low ? w.bottom : w.top), size: this.size });
+    if (this.places.size > 40) this.places.delete(this.places.keys().next().value);
+  }
+
   settle(spot, world) {
-    this.strikes = 0;
+    this.badSince = 0;
+    this.doubt = 0;
     this.crowded = Boolean(spot.crowded);
     this.moveAfter = world.now + rand(90000, 210000);
-    this.hold(world, this.pos, spot.hwnd);
+    this.hold(world, spot.hwnd);
   }
 
-  // --- Привязка к окну ---
+  /** Держаться за окно: за то, на чьей крышке стоим, а если не на крышке, то за то, внутри которого. */
+  hold(world, hwnd) {
+    const g = world.gridFor(this);
+    const at = this.goal || this.pos;
+    this.tie((!this.corner && g && space.roofUnder(g, at.x, at.y)) || hwnd, at, () => this.follow(world));
+    this.under = world.windowAt(this.pos.x, this.pos.y - this.size / 2);
+  }
+
+  relocate(world, wander = false) {
+    if (this.mode === 'drag' || this.mode === 'fly' || !this.visible) return;
+    const spot = (!wander && this.recall(world)) || this.findSpot(world, this.pos, wander);
+    if (spot) this.go(world, spot, () => this.settle(spot, world));
+  }
+
+  // --- Дорога ---
 
   /**
-   * Привязывает точку at к окну: на чьей крышке стоим, а если не на крышке, то внутри чьего окна (hwnd).
-   * Помним расстояние до ближайших краёв, поэтому и сдвиг, и растягивание окна место не сбивают.
+   * Идёт на новое место так, чтобы не мешать: пешком, если дорога свободна; прыжком, если недалеко и по пути почти пусто;
+   * иначе тихо уходит здесь и появляется там. spot = null: просто уйти.
    */
-  hold(world, at, hwnd) {
+  go(world, spot, done) {
+    this.done = done;
+    this.goal = spot ? { x: spot.x, y: spot.y } : null;
+    this.goalSize = spot ? spot.size : 0;
+    this.grip = null;
+    if (!spot) { this.leave(world, null); return; }
+    const dx = spot.x - this.pos.x;
+    const dy = spot.y - this.pos.y;
+    const dist = Math.hypot(dx, dy);
     const g = world.gridFor(this);
-    const on = (!this.corner && g && space.roofUnder(g, at.x, at.y)) || hwnd;
-    const r = on ? native.bounds(on) : null;
-    if (!r) { this.unpin(); return; }
-    if (!this.attach || this.attach.hwnd !== on) {
-      this.unpin();
-      this.attach = { hwnd: on, stop: native.watch(on, () => this.follow(world)) };
+    const range = g && !this.crowded ? space.walkRange(g, this.pos.x, this.pos.y, this.width, this.size) : null;
+    const same = Math.abs(spot.size - this.size) < 1;
+    if (range && Math.abs(dy) < 6 && same && spot.x >= range.min - 2 && spot.x <= range.max + 2) {
+      if (Math.abs(dx) > 4) this.dir = Math.sign(dx);
+      this.hold(world, spot.hwnd);
+      this.pace = this.gait;
+      this.setPath(walk(this.pos, spot, this.stride * this.size));
+      this.setMode('walk');
+      return;
     }
-    const right = at.x - r.left > r.right - at.x;
-    const low = at.y - r.top > r.bottom - at.y;
-    Object.assign(this.attach, { right, low, dx: at.x - (right ? r.right : r.left), dy: at.y - (low ? r.bottom : r.top), at: { x: at.x, y: at.y } });
-    this.tether = world.tether;
-    this.tie();
+    if (dist < NEAR * this.size && this.arcCover(world, spot) < 0.3) { this.jump(world, spot, dist); return; }
+    this.leave(world, spot);
   }
 
-  /** Пока стоим на месте, окошко держит сторож. Когда идём или летим, двигаемся сами. */
-  tie() {
-    const a = this.attach;
-    if (!a || this.mode !== 'rest' || !this.tether.worker) { this.untie(); return; }
-    const c = this.topLeft();
-    this.tied = true;
-    this.tether.tie(this.who === 'me' ? 0 : 1, { hwnd: a.hwnd, pet: this.hwnd, right: a.right, low: a.low, dx: c.x - (a.at.x - a.dx), dy: c.y - (a.at.y - a.dy) });
+  arc(spot, dist, world) {
+    const top = Math.min(this.home.rect.top, world.screenAt(spot.x, spot.y - 1).rect.top) + this.size;
+    const peak = Math.min(this.pos.y, spot.y);
+    return Math.max(6, Math.min(this.size * 0.28 + dist * 0.12, peak - top));
   }
 
-  /** Окошко точно там, где должно быть? Если сторож не справился, поправляем сами. */
-  checkPlace() {
-    const r = native.bounds(this.hwnd);
-    if (r && (r.left !== this.rect.x || r.top !== this.rect.y)) { this.placeWindow(); if (!this.tether.worker) this.tied = false; }
+  /** Сколько чужого текста закроем по дороге, если прыгнуть. */
+  arcCover(world, spot) {
+    const high = this.arc(spot, Math.hypot(spot.x - this.pos.x, spot.y - this.pos.y), world);
+    let total = 0;
+    for (let i = 1; i <= 7; i++) {
+      const t = i / 8;
+      const x = this.pos.x + (spot.x - this.pos.x) * t;
+      const y = this.pos.y + (spot.y - this.pos.y) * t - 4 * t * (1 - t) * high;
+      const g = world.screenAt(x, y - 1).grid;
+      total += g ? space.cover(g, x, y, this.width, this.size) : 0;
+    }
+    return total / 7;
   }
 
-  untie() {
-    if (!this.tied) return;
-    this.tied = false;
-    this.tether.untie(this.who === 'me' ? 0 : 1);
+  jump(world, spot, dist) {
+    if (Math.abs(spot.x - this.pos.x) > 4) this.dir = Math.sign(spot.x - this.pos.x);
+    this.hold(world, spot.hwnd);
+    const sec = Math.min(0.85, 0.42 + dist / (this.size * 9));
+    const high = this.arc(spot, dist, world);
+    this.setPath(hop(this.pos, spot, high, sec));
+    this.launchAt = this.path[1].t;
+    this.setMode('hop');
   }
 
-  unpin() {
-    if (!this.attach) return;
+  /** Край экрана, за которым ничего нет, или null, если там другой монитор. */
+  edge(world, screen, y, side) {
+    const x = side < 0 ? screen.rect.left : screen.rect.right;
+    return world.screens.some((s) => s !== screen && x + side * 20 >= s.rect.left && x + side * 20 < s.rect.right && y > s.rect.top && y <= s.rect.bottom) ? null : x;
+  }
+
+  /**
+   * Откуда выйти к месту p или куда с него уйти: за край экрана, если он рядом и дорога до него пустая,
+   * а если нет, то пара шагов, за которые персонаж растает.
+   */
+  door(world, p, size, screen, prefer) {
+    const w = size * this.ratio;
+    const g = screen.grid;
+    const r = g ? space.walkRange(g, p.x, p.y, w, size) : { min: p.x, max: p.x };
+    for (const side of [prefer, -prefer]) {
+      const x = this.edge(world, screen, p.y, side);
+      if (x === null || Math.abs(x - p.x) > size * 2.6) continue;
+      if (side < 0 ? r.min - w / 2 - x < 24 : x - r.max - w / 2 < 24) return { x: x + side * w * 0.75, side, edge: true };
+    }
+    const room = prefer < 0 ? p.x - r.min : r.max - p.x;
+    return { x: p.x + prefer * Math.min(size * 0.6, room), side: prefer, edge: false };
+  }
+
+  leave(world, spot) {
+    const prefer = spot && Math.abs(spot.x - this.pos.x) > 8 ? Math.sign(spot.x - this.pos.x) : this.dir;
+    const d = this.door(world, this.pos, this.size, this.home, prefer);
+    const dist = Math.abs(d.x - this.pos.x);
+    if (dist > 4) this.dir = d.side;
+    this.pace = this.gait * 1.3;
+    const route = dist > 4 ? walk(this.pos, { x: d.x, y: this.pos.y }, this.stride * this.size * 1.3) : stay(this.pos.x, this.pos.y);
+    this.setPath(route);
+    this.setMode('slip', dist > 4 ? 'walk' : this.act);
+    const t = clock();
+    const ms = Math.max(320, endOf(route) - t);
+    this.slip = { spot, meltAt: d.edge ? t + ms * 0.6 : t, melt: d.edge ? ms * 0.4 : 320, end: t + ms + 50 };
+  }
+
+  /** Появиться на новом месте: выйти из-за края экрана или проступить, сделав пару шагов. */
+  come(world, spot, done) {
+    this.done = done;
+    this.goal = { x: spot.x, y: spot.y };
+    this.goalSize = spot.size;
     this.untie();
-    this.attach.stop();
-    this.attach = null;
+    this.size = spot.size;
+    this.snap++;
+    const screen = world.screenAt(spot.x, spot.y - 1);
+    const from = this.door(world, spot, spot.size, screen, spot.x > (screen.rect.left + screen.rect.right) / 2 ? 1 : -1);
+    const dist = Math.abs(from.x - spot.x);
+    if (dist > 4) this.dir = -from.side;
+    this.home = screen;
+    this.base = Math.round(this.userSize * screen.scale);
+    this.pos = { x: from.x, y: spot.y };
+    this.path = stay(from.x, spot.y);
+    this.resize();
+    this.hold(world, spot.hwnd);
+    this.pace = this.gait * 1.3;
+    if (dist > 4) this.setPath(walk(this.pos, spot, this.stride * spot.size * 1.3));
+    this.setMode('slip', dist > 4 ? 'walk' : 'idle');
+    this.slip = null;
+    this.doubt = 0;
+    this.crowded = Boolean(spot.crowded);
+    this.fadeTo(this.seen(world, spot.x, spot.y), from.edge ? 160 : 380);
   }
 
-  /** Окно сдвинулось: в тот же миг переезжаем вместе с ним. Зовёт сама Windows, поэтому здесь ничего долгого. */
+  finish(world) {
+    const { done } = this;
+    this.done = null;
+    this.size = this.goalSize || this.size;
+    this.rest(world.now);
+    if (done) done();
+  }
+
+  // --- Полёт и падение ---
+
+  /** Летит с заданной скоростью, пока не упадёт. */
+  fly(world, vx, vy) {
+    this.untie();
+    this.grip = null;
+    this.goal = null;
+    this.corner = false;
+    const w = this.width;
+    const h = this.size;
+    const flight = plan({
+      x: this.pos.x, y: this.pos.y, vx, vy, w, h, scale: this.home.scale, t: clock(),
+      room: (x, y) => {
+        const s = world.screenAt(x, y - 1);
+        return { ...s.rect, openLeft: this.edge(world, s, y, -1) === null, openRight: this.edge(world, s, y, 1) === null };
+      },
+      floor: (x, y) => {
+        const s = world.screenAt(x, y - 1);
+        const f = s.grid && space.landing(s.grid, x, y, w, h);
+        if (!f) return { y: s.work.bottom, hwnd: 0, free: false, min: x, max: x };
+        const r = space.walkRange(s.grid, x, f.y, w, h);
+        return { y: f.y, hwnd: f.hwnd, free: true, min: r.min, max: r.max };
+      },
+    });
+    this.flight = flight;
+    this.fallFrom = this.pos.y;
+    this.goal = { x: flight.land.x, y: flight.land.y };
+    this.goalSize = this.size;
+    if (Math.abs(vx) > 60) this.dir = Math.sign(vx);
+    this.setPath(flight.path);
+    this.setMode('fly');
+  }
+
+  flying(world, t) {
+    const f = this.flight;
+    while (f.hits.length && f.hits[0].t <= t) {
+      const hit = f.hits.shift();
+      this.send('impact', { kind: hit.kind, vx: hit.vx / this.base, vy: hit.vy / this.base });
+      const last = !f.hits.length;
+      if (hit.kind !== 'floor' || !last) continue;
+      const hard = this.pos.y - this.fallFrom > this.size * 1.6 || Math.abs(hit.vx) > 500 * this.home.scale;
+      this.hard = hard;
+      this.act = hard ? 'flop' : 'idle';
+      if (hard && Math.random() < 0.5) this.say(pick(['ой!', 'уф', 'бух!']), 1100);
+      this.sync();
+    }
+    if (t < f.end) return;
+    this.flight = null;
+    const { land } = f;
+    this.goal = null;
+    this.settle({ hwnd: land.hwnd, crowded: !land.free }, world);
+    this.rest(world.now, this.hard ? 'flop' : 'idle', this.hard ? 1.15 : 1.5);
+    if (!land.free) { this.crowded = false; this.badSince = world.now; world.requestScan(200); }
+    if (this.size < this.userSize * this.home.scale * 0.95) this.moveAfter = world.now + 4000; // упал маленьким: скоро найдёт место, где вырасти
+  }
+
+  // --- Каждый шаг программы ---
+
+  tick(world) {
+    if (!this.visible) return;
+    const t = clock();
+    this.follow(world);
+    if (!this.visible) return;
+    const was = this.pos;
+    this.track(t);
+    if (this.mode === 'drag' || this.mode === 'fly') this.trail(this.pos.x - was.x, this.pos.y - was.y);
+    this.flush();
+    this.spare();
+    const screen = world.screenAt(this.pos.x, this.pos.y - 1);
+    if (screen !== this.home && this.mode !== 'slip') this.settleOn(screen);
+    if (this.mode === 'drag') { this.trace.push({ t, x: this.pos.x, y: this.pos.y }); if (this.trace.length > 40) this.trace.shift(); }
+    else if (this.mode === 'fly') this.flying(world, t);
+    else if (this.mode === 'slip') this.slipping(world, t);
+    else if (this.mode === 'hop') {
+      if (this.act === 'crouch' && t >= this.launchAt) { this.size = this.goalSize; this.act = 'jump'; this.sync(); }
+      if (this.arrived(t)) this.finish(world);
+    } else if (this.mode === 'walk') { if (this.arrived(t)) this.finish(world); } else if (world.now >= this.until) this.next(world);
+    this.veil(world);
+    this.lookAround(world);
+  }
+
+  slipping(world, t) {
+    const s = this.slip;
+    if (!s) { if (this.arrived(t)) this.finish(world); return; }
+    if (t >= s.meltAt) this.fadeTo(0, s.melt);
+    if (t < s.end) return;
+    const { done } = this;
+    if (s.spot) this.come(world, s.spot, done); else { this.done = null; this.slip = null; if (done) done(); }
+  }
+
+  /** Окно, к которому привязаны, могли сдвинуть или закрыть. Зовёт и сама Windows, поэтому здесь ничего долгого. */
   follow(world) {
     const a = this.attach;
     if (!a || !this.visible) return;
-    const r = native.isAlive(a.hwnd) ? native.bounds(a.hwnd) : null;
-    if (!r) { this.lose(world); return; }
-    const x = (a.right ? r.right : r.left) + a.dx;
-    const y = (a.low ? r.bottom : r.top) + a.dy;
-    const dx = x - a.at.x;
-    const dy = y - a.at.y;
-    if (!dx && !dy) return;
-    a.at = { x, y };
-    if (this.tied) this.tether.wake();
-    if (this.goal) { this.goal.x += dx; this.goal.y += dy; }
+    if (!native.isAlive(a.hwnd)) { this.lose(world); return; }
+    const d = this.windowShift();
+    if (!d) return;
+    if (this.goal) { this.goal.x += d.dx; this.goal.y += d.dy; }
     world.windowMovedAt = Date.now();
-    world.requestScan(400);
-    if (this.mode !== 'rest' && this.mode !== 'walk') return; // ещё летит туда: сдвинулась только цель
-    this.pos.x += dx;
-    this.pos.y += dy;
-    if (this.tied) this.rect = { ...this.rect, ...this.topLeft() }; else this.placeWindow(); // окошко уже переставил сторож
-    this.trail(dx, dy);
-    this.tug += Math.hypot(dx, dy);
-    if (this.tug < 4 || this.mode !== 'rest') return;
-    if (this.act !== 'pulled') this.setMode('rest', 'pulled');
-    this.until = Date.now() + 260;
+    world.requestScan(350);
+    this.trail(d.dx, d.dy);
+    if (this.mode !== 'rest') return;
+    // Лёгкий сдвиг просто покачивает. Если тащат всерьёз, сидеть и спать уже не получится.
+    const now = Date.now();
+    this.tug = (now - this.tugAt > 250 ? 0 : this.tug) + Math.hypot(d.dx, d.dy);
+    this.tugAt = now;
+    if (this.tug < this.size * 0.5) return;
+    if (this.act !== 'pulled') { this.act = 'pulled'; this.sync(); }
+    this.until = now + 420;
   }
 
   /** Окно закрыли или свернули: держаться больше не за что. */
   lose(world) {
-    this.unpin();
+    this.untie();
     this.corner = false;
-    this.strikes = 2;
-    if (this.mode === 'rest') this.rest(Date.now(), 'idle', 2);
-    world.requestScan(40);
+    this.doubt = Date.now();
+    this.badSince = 0;
+    if (this.mode === 'rest') this.until = Math.max(this.until, Date.now() + 1500);
+    world.requestScan(60);
   }
 
-  /** Рассказывает рэгдоллу, на сколько сдвинулось окошко. Не чаще, чем он успевает рисовать. */
-  trail(dx, dy) {
-    this.lag.x += dx / this.base;
-    this.lag.y += dy / this.base;
-    if (performance.now() - this.lag.at > 5) this.flush();
+  // --- Не мешать ---
+
+  /** Насколько видимым быть в точке (x, y): над чистым местом обычный, над текстом полупрозрачный. */
+  seen(world, x, y, share = null) {
+    const g = world.screenAt(x, y - 1).grid;
+    const s = share !== null ? share : g ? space.cover(g, x, y, this.width * 0.85, this.size * 0.95) : 0;
+    let alpha = 1 - (1 - world.ghost) * ramp(s, 0.03, 0.2);
+    // Курсор рядом с персонажем, который стоит на тексте: человек читает или пишет именно здесь. Почти исчезаем.
+    const near = Math.hypot(world.cursor.x - x, world.cursor.y - (y - this.size / 2)) < this.size;
+    if (s > 0.1 && near) alpha = Math.min(alpha, world.ghost * 0.4);
+    return alpha;
   }
 
-  flush() {
-    const { lag } = this;
-    if (!lag.x && !lag.y) return;
-    this.win.webContents.send('shift', { x: lag.x, y: lag.y });
-    this.lag = { x: 0, y: 0, at: performance.now() };
-  }
-
-  relocate(world, wander = false) {
-    if (this.mode === 'drag' || !this.visible) return;
-    const spot = this.findSpot(world, this.pos, wander);
-    if (!spot) return;
-    this.goTo(spot, spot.size, world, () => this.settle(spot, world));
-  }
-
-  goTo(target, size, world, done) {
-    const dx = target.x - this.pos.x;
-    const dy = target.y - this.pos.y;
-    this.goal = { x: target.x, y: target.y };
-    this.goalSize = size;
-    this.done = done;
-    this.hold(world, this.goal, target.hwnd); // если окно утащат, пока идём, цель уедет вместе с ним
-    if (Math.abs(dx) > 4) this.dir = Math.sign(dx);
-    const grid = world.gridFor(this);
-    const range = grid && !this.corner ? space.walkRange(grid, this.pos.x, this.pos.y, this.width, this.size) : null;
-    if (range && Math.abs(dy) < 6 && size === this.size && target.x >= range.min - 2 && target.x <= range.max + 2) {
-      this.setMode('walk');
-      return;
+  veil(world) {
+    if (this.mode === 'slip') return;
+    if (this.mode === 'drag' || this.mode === 'fly') { this.fadeTo(1, 160); return; }
+    // Пока окно тащат, снимок устарел: верим последнему, что видели.
+    if (!this.attach || world.windowMovedAt < world.scanAt) {
+      const g = world.gridFor(this);
+      this.share = g ? space.cover(g, this.pos.x, this.pos.y, this.width * 0.85, this.size * 0.95) : 0;
     }
-    const dist = Math.hypot(dx, dy);
-    const to = world.screenAt(target.x, target.y - 1);
-    const top = Math.min(this.home ? this.home.rect.top : to.rect.top, to.rect.top);
-    this.jump = { from: { ...this.pos }, top, size: this.size, t: 0, len: Math.min(1.35, Math.max(0.55, dist / 1000)), high: Math.min(260, 50 + dist * 0.22) };
-    this.setMode('jump');
+    const a = this.seen(world, this.pos.x, this.pos.y, this.doubt ? 1 : this.share);
+    this.fadeTo(a, a < this.alpha ? 180 : 320);
   }
 
-  setMode(mode, act) {
-    const was = this.mode;
-    this.mode = mode;
-    if (mode !== was) this.tie();
-    this.act = act || { walk: 'walk', jump: 'jump', fall: 'fall', drag: 'drag' }[mode] || 'idle';
-    this.sync();
+  /** Быстрый взгляд без снимка: не подсунули ли под нас другое окно? Тогда сразу становимся прозрачными, а потом разбираемся. */
+  glance(world) {
+    if (this.mode !== 'rest') return;
+    const under = world.windowAt(this.pos.x, this.pos.y - this.size / 2);
+    if (under === this.under) return;
+    this.under = under;
+    this.doubt = Date.now();
+    this.badSince = 0;
+    world.requestScan(70);
   }
 
-  rest(now, act = 'idle', sec = rand(2, 5)) {
-    this.goal = null;
-    this.goalSize = 0;
-    this.tug = 0;
-    this.setMode('rest', act);
-    this.until = now + sec * 1000;
-  }
+  // --- Взгляд ---
 
-  // --- Каждый кадр ---
-
-  tick(world, dt) {
-    if (!this.visible) return;
-    const { now } = world;
-    const screen = world.screenAt(this.pos.x, this.pos.y - 1);
-    if (screen !== this.home) this.settleOn(screen);
-    this.flush();
-    if (this.mode === 'drag') {
-      const x = world.cursor.x + this.grip.x;
-      const y = world.cursor.y + this.grip.y;
-      this.trail(x - this.pos.x, y - this.pos.y);
-      this.pos = { x, y };
-      this.placeWindow();
-      return;
+  /** Следит за курсором, если он рядом и движется, а иначе иногда поглядывает на соседа. */
+  lookAround(world) {
+    let p = null;
+    if (this.mode === 'rest' && this.alpha > 0.6) {
+      const eye = { x: this.pos.x, y: this.pos.y - this.size * 0.75 };
+      const c = world.cursor;
+      if (world.now - world.cursorAt < 3500 && Math.hypot(c.x - eye.x, c.y - eye.y) < 620 * this.home.scale) p = c;
+      else {
+        const o = this.other(world);
+        if (o && o.alpha > 0.6 && Math.hypot(o.pos.x - eye.x, o.pos.y - this.pos.y) < this.size * 4 && world.now % 9000 < 5200) p = { x: o.pos.x, y: o.pos.y - o.size * 0.75 };
+      }
     }
-    this.follow(world); // на случай, если Windows о сдвиге не сообщила
-    if (this.tied && now - world.windowMovedAt > 80) this.checkPlace();
-    if (this.mode === 'walk') {
-      const step = this.size * 0.75 * dt;
-      const left = this.goal.x - this.pos.x;
-      if (Math.abs(left) <= step) { this.pos = { ...this.goal }; this.finish(now); } else this.pos.x += Math.sign(left) * step;
-      this.placeWindow();
-      return;
-    }
-    if (this.mode === 'jump') {
-      const j = this.jump;
-      j.t = Math.min(1, j.t + dt / j.len);
-      this.pos.x = j.from.x + (this.goal.x - j.from.x) * j.t;
-      const arc = 4 * j.t * (1 - j.t) * j.high;
-      this.pos.y = Math.max(j.top + this.size, j.from.y + (this.goal.y - j.from.y) * j.t - arc);
-      this.size = j.size + (this.goalSize - j.size) * j.t;
-      if (j.t >= 1) { this.pos = { ...this.goal }; this.size = this.goalSize; this.finish(now); }
-      this.placeWindow();
-      this.sync();
-      return;
-    }
-    if (this.mode === 'fall') {
-      this.speed += 3600 * dt;
-      const y = Math.min(this.goal.y, this.pos.y + this.speed * dt);
-      this.trail(this.goal.x - this.pos.x, y - this.pos.y);
-      this.pos = { x: this.goal.x, y };
-      this.placeWindow();
-      if (y >= this.goal.y) this.land(now);
-      return;
-    }
-    if (now >= this.until) this.next(world);
+    const g = p ? { x: Math.round(((p.x - this.pos.x) / this.size) * 20) / 20, y: Math.round(((this.pos.y - p.y) / this.size) * 20) / 20 } : null;
+    const key = g ? `${g.x},${g.y}` : '';
+    if (key === this.gazeKey) return;
+    this.gazeKey = key;
+    this.send('look', g);
   }
 
-  finish(now) {
-    const done = this.done;
-    this.done = null;
-    this.rest(now);
-    if (done) done();
-  }
+  // --- Чем заняться дальше ---
 
-  /** Долетел до пола. С большой высоты шлёпается, немного лежит и встаёт. */
-  land(now) {
-    const far = this.goal.y - this.dropFrom > this.size * 0.7;
-    this.finish(now);
-    if (!far) return;
-    this.rest(now, 'flop', 1.25);
-    if (Math.random() < 0.6) this.say('ой!', 1100);
-  }
-
-  /** Чем заняться дальше. */
   next(world) {
     const { now } = world;
     if (this.act === 'pulled' || this.act === 'flop') { this.rest(now, 'idle', rand(1.2, 2.5)); return; }
     if (this.corner) {
-      this.dir = -1;
       const act = pick(['work', 'work', 'look', 'sit', 'eat', 'idle', 'happy']);
       this.rest(now, act, act === 'sit' ? rand(8, 20) : rand(3, 7));
       return;
     }
-    const grid = world.gridFor(this);
+    const g = world.gridFor(this);
     if (now > this.moveAfter) { this.moveAfter = now + 60000; this.relocate(world, true); return; }
     const roll = Math.random();
-    if (roll < 0.36 && grid && !this.crowded) {
-      const r = space.walkRange(grid, this.pos.x, this.pos.y, this.width, this.size);
-      const other = world.pets.find((p) => p !== this && p.visible);
+    if (roll < 0.36 && g && !this.crowded && !this.doubt) {
+      const r = space.walkRange(g, this.pos.x, this.pos.y, this.width, this.size);
+      const other = this.other(world);
       const x = rand(Math.max(r.min, this.pos.x - 420), Math.min(r.max, this.pos.x + 420));
       const blocked = other && space.overlaps(x, this.pos.y, this.width, this.size, other.box(), 4);
       if (Math.abs(x - this.pos.x) > 40 && !blocked) {
-        this.goTo({ x, y: this.pos.y, hwnd: this.attach ? this.attach.hwnd : 0 }, this.size, world, null);
+        this.go(world, { x, y: this.pos.y, size: this.size, hwnd: this.attach ? this.attach.hwnd : 0 }, null);
         return;
       }
     }
@@ -420,40 +520,36 @@ class Pet {
     else this.rest(now, 'idle', rand(4, 9));
   }
 
-  /** Пришла свежая карта экрана: проверяем, не мешаем ли, и есть ли пол под ногами. */
+  /** Пришла свежая карта экрана: проверяем, не мешаем ли и есть ли пол под ногами. */
   afterScan(world) {
     const g = world.gridFor(this);
     if (this.mode !== 'rest' || !g) return;
-    if (this.act === 'pulled' || this.act === 'flop') { world.requestScan(500); return; }
+    if (this.act === 'pulled' || this.act === 'flop') { world.requestScan(400); return; }
+    if (this.doubt && world.scanAt < this.doubt + 40) { world.requestScan(60); return; } // снимок сделан раньше, чем сменилось окно
     if (this.corner) { this.checkSeat(world, g); return; }
     if (this.crowded) {
-      const spot = this.findSpot(world, this.pos);
-      if (spot && !spot.crowded) this.goTo(spot, spot.size, world, () => this.settle(spot, world));
+      const spot = this.recall(world) || this.findSpot(world, this.pos);
+      if (spot && !spot.crowded) this.go(world, spot, () => this.settle(spot, world)); else this.doubt = 0;
       return;
     }
     const out = this.outside();
     if (out || !space.stillFree(g, this.pos.x, this.pos.y, this.width, this.size)) {
-      this.strikes += out ? 2 : 1;
-      if (this.strikes >= 2) this.relocate(world); else world.requestScan(700);
+      const { now } = world;
+      if (!this.badSince) this.badSince = now;
+      // После переключения окна решаем быстро, но не дёргаемся, пока окна листают одно за другим.
+      const wait = out ? 0 : this.doubt ? 380 : 900;
+      if (now - this.badSince < wait) { world.requestScan(170); return; }
+      this.badSince = 0;
+      this.doubt = 0;
+      this.relocate(world);
       return;
     }
-    this.strikes = 0;
+    this.badSince = 0;
+    this.doubt = 0;
     const f = space.floorBelow(g, this.pos.x, this.pos.y, this.width * 0.8, this.size * 0.9);
-    if (f && f.y - this.pos.y > 24) { this.fallTo(f, world); return; }
-    this.hold(world, this.pos, space.hwndAt(g, this.pos.x, this.pos.y - this.size / 2));
-  }
-
-  fallTo(floor, world) {
-    this.goal = { x: floor.x, y: floor.y };
-    this.goalSize = this.size;
-    this.speed = 0;
-    this.dropFrom = this.pos.y;
-    this.done = () => {
-      this.settle(floor, world);
-      if (this.size < this.userSize * this.home.scale * 0.95) this.moveAfter = world.now + 3000; // упал маленьким: скоро найдёт место, где вырасти
-    };
-    this.setMode('fall');
-    this.hold(world, this.goal, floor.hwnd);
+    if (f && f.y - this.pos.y > 24) { this.fly(world, 0, 0); return; }
+    this.hold(world, space.hwndAt(g, this.pos.x, this.pos.y - this.size / 2));
+    this.remember(world);
   }
 
   /** Утащили за край экрана или под панель задач. */
@@ -470,14 +566,13 @@ class Pet {
   findSeat(world) {
     if (!world.explorerSeen()) return null;
     const { hwnd, rect: r, scale, work: m } = world.explorer;
-    const half = Math.max(64 * scale, (this.userSize * scale) / 2);
-    const other = world.pets.find((p) => p !== this && p.visible);
-    const taken = other ? [other.box()] : [];
+    const half = this.halfSize(scale);
+    const other = this.other(world);
     const low = { x: Math.min(r.right, m.right), y: Math.min(r.bottom, m.bottom) };
     let best = null;
     for (const s of world.openScreens()) {
       const spot = space.chooseSpot(s.grid, {
-        sizes: [...new Set([half, Math.max(64 * scale, half * 0.8)])], ratio: this.ratio, only: hwnd, prefer: low, cursor: world.cursor, taken,
+        sizes: [...new Set([half, Math.max(64 * scale, half * 0.8)])], ratio: this.ratio, only: hwnd, prefer: low, cursor: world.cursor, taken: other ? [other.box()] : [],
       });
       if (spot && (!best || spot.score > best.score)) best = spot;
     }
@@ -491,25 +586,26 @@ class Pet {
   }
 
   enterCorner(world) {
-    if (this.corner || !this.visible || !['rest', 'walk'].includes(this.mode) || ['flop', 'pulled'].includes(this.act)) return;
+    if (this.corner || !['rest', 'walk'].includes(this.mode) || ['flop', 'pulled'].includes(this.act) || this.leaving) return;
     if (!world.explorerSeen()) { world.requestScan(120); return; }
     // Если уже стоит в Проводнике на свободном месте (например, посадили мышкой), остаётся там и только уменьшается.
     const { hwnd, scale } = world.explorer;
     const g = world.gridFor(this);
     const here = g && !this.outside() && space.hwndAt(g, this.pos.x, this.pos.y - 24) === hwnd && space.stillFree(g, this.pos.x, this.pos.y, this.width, this.size);
     if (!here) { this.sitIn(world, this.findSeat(world)); return; }
-    const size = Math.max(64 * scale, (this.userSize * scale) / 2);
-    if (Math.abs(size - this.size) > 1) { this.sitIn(world, { x: this.pos.x, y: this.pos.y, size, hwnd, crowded: false }); return; }
-    Object.assign(this, { corner: true, strikes: 0, crowded: false });
-    this.hold(world, this.pos, hwnd);
+    this.goal = null;
+    this.size = this.halfSize(scale);
+    Object.assign(this, { corner: true, badSince: 0, doubt: 0, crowded: false });
+    this.freeze();
+    this.hold(world, hwnd);
+    this.rest(world.now);
   }
 
   sitIn(world, seat) {
     if (!seat) return;
     this.corner = true;
-    this.strikes = 0;
-    this.crowded = Boolean(seat.crowded);
-    this.goTo(seat, seat.size, world, null);
+    this.badSince = 0;
+    this.go(world, seat, () => { this.crowded = Boolean(seat.crowded); this.doubt = 0; this.hold(world, seat.hwnd); });
   }
 
   /** Свежий снимок: место в Проводнике ещё свободно? */
@@ -518,8 +614,12 @@ class Pet {
     if (!world.explorerSeen()) { world.requestScan(150); return; }
     const out = this.outside();
     if (!out && !this.crowded && space.hwndAt(g, this.pos.x, this.pos.y - this.size / 2) === world.explorer.hwnd
-      && space.stillFree(g, this.pos.x, this.pos.y, this.width, this.size)) { this.strikes = 0; return; }
-    if (!out && !this.crowded && ++this.strikes < 2) { world.requestScan(600); return; }
+      && space.stillFree(g, this.pos.x, this.pos.y, this.width, this.size)) { this.badSince = 0; this.doubt = 0; return; }
+    if (!out && !this.crowded) {
+      if (!this.badSince) this.badSince = world.now;
+      if (world.now - this.badSince < 500) { world.requestScan(200); return; }
+    }
+    this.doubt = 0;
     const seat = this.findSeat(world);
     if (seat && (out || !this.crowded || !seat.crowded)) this.sitIn(world, seat);
   }
@@ -527,53 +627,44 @@ class Pet {
   leaveCorner(world) {
     if (!this.corner) return;
     this.corner = false;
-    if (this.mode === 'drag') return;
+    if (this.mode === 'drag' || this.mode === 'fly') return;
     this.relocate(world);
   }
 
   // --- Мышь ---
 
-  setHover(v) {
-    if (this.hover === v) return;
-    this.hover = v;
-    if (!this.win.isDestroyed()) this.win.setIgnoreMouseEvents(!v);
-  }
-
-  sendCursor(world) {
-    const r = this.rect;
-    const c = world.cursor;
-    const inside = world.catchMouse && this.visible && r && c.x >= r.x && c.x < r.x + r.w && c.y >= r.y && c.y < r.y + r.h;
-    if (!inside && !this.probing) return;
-    this.probing = Boolean(inside);
-    this.win.webContents.send('cursor', inside ? { x: c.x - r.x, y: c.y - r.y, w: r.w, h: r.h } : null);
-  }
-
   startDrag(world) {
     if (!this.visible) return;
+    this.track();
     const c = native.cursor();
-    this.grip = { x: this.pos.x - c.x, y: this.pos.y - c.y };
+    this.untie();
     this.corner = false;
-    this.unpin();
     this.goal = null;
     this.goalSize = 0;
     this.done = null;
+    this.doubt = 0;
+    this.slip = null;
+    this.trace = [];
+    this.grip = { x: this.pos.x - c.x, y: this.pos.y - c.y };
+    this.drive();
     this.setMode('drag');
-    this.win.webContents.send('grab', { x: -this.grip.x / this.size, y: this.grip.y / this.size });
-    world.cursor = c;
+    this.send('grab', { x: -this.grip.x / this.size, y: this.grip.y / this.size });
+    world.wake();
   }
 
   endDrag(world) {
     if (this.mode !== 'drag') return;
-    this.home = world.screenAt(this.pos.x, this.pos.y - 1);
-    const g = world.gridFor(this);
-    const f = g && space.landing(g, this.pos.x, this.pos.y, this.width, this.size);
-    this.rest(world.now);
-    if (f) this.fallTo(f, world); else this.relocate(world);
-    this.moveAfter = world.now + 180000;
+    this.track();
+    const v = throwSpeed(this.trace, clock());
+    this.path = stay(this.pos.x, this.pos.y);
+    this.grip = null;
+    this.settleOn(world.screenAt(this.pos.x, this.pos.y - 1));
+    this.fly(world, v.vx, v.vy);
+    world.wake();
   }
 
   greet(now, act = 'wave') {
-    if (this.mode === 'rest') this.rest(now, act, 3);
+    if (this.mode === 'rest' && this.act !== 'pulled' && this.act !== 'flop') this.rest(now, act, 3);
   }
 }
 

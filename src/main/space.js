@@ -290,6 +290,15 @@ function landing(g, x, y, w, h) {
   return null;
 }
 
+/** Какую долю персонажа занимает то, что под ним: 0 чистое место, 1 сплошной текст. */
+function cover(g, x, y, w, h) {
+  const c0 = Math.max(0, Math.floor((x - w / 2 - g.origin.x) / g.px + 0.3));
+  const c1 = Math.min(g.cols, Math.ceil((x + w / 2 - g.origin.x) / g.px - 0.3));
+  const r0 = Math.max(0, Math.floor((y - h - g.origin.y) / g.px + 0.3));
+  const r1 = Math.min(g.rows, Math.floor((y - g.origin.y + 1) / g.px));
+  return c1 <= c0 || r1 <= r0 ? 0 : sum(g.iBusy, g.cols, c0, r0, c1, r1) / ((c1 - c0) * (r1 - r0));
+}
+
 function hwndAt(g, x, y) {
   const c = Math.floor((x - g.origin.x) / g.px);
   const r = Math.floor((y - g.origin.y) / g.px);
@@ -302,4 +311,4 @@ function roofUnder(g, x, y) {
   return w && Math.abs(w.top - y) <= 4 ? w.hwnd : 0;
 }
 
-module.exports = { CELL, DESKTOP, BLOCKED, buildGrid, findSpots, chooseSpot, stillFree, walkRange, floorBelow, landing, hwndAt, roofUnder, overlaps };
+module.exports = { CELL, DESKTOP, BLOCKED, buildGrid, findSpots, chooseSpot, stillFree, walkRange, floorBelow, landing, cover, hwndAt, roofUnder, overlaps };

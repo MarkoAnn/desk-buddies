@@ -34,7 +34,7 @@ app.whenReady().then(async () => {
   world.paused = !store.data.shown;
   updates = new Updates({ onChange: refreshTray, beforeInstall: goodbye });
 
-  me = new Pet('me');
+  me = new Pet('me', world.mover);
   me.name = store.data.name;
   me.wanted = true;
   world.pets.push(me);
@@ -101,11 +101,11 @@ async function onFriend(p) {
   friendProfile = p;
   pushStatus();
   if (!p) {
-    if (friend) { friend.wanted = false; friend.vanish(); }
+    if (friend) { friend.wanted = false; friend.depart(world); }
     return;
   }
   if (!friend) {
-    friend = new Pet('friend');
+    friend = new Pet('friend', world.mover);
     friend.setUserSize(store.data.size);
     world.pets.push(friend);
   }
@@ -137,7 +137,7 @@ async function changeMe() {
 const petOf = (e) => world.pets.find((p) => !p.win.isDestroyed() && p.win.webContents === e.sender);
 const onPet = (ch, fn) => ipcMain.on(ch, (e, data) => { const p = petOf(e); if (p) fn(p, data); });
 
-onPet('pet:ready', (p, d) => { p.caps = d.clips; p.ratio = Math.max(0.6, Math.min(1.25, Number(d.ratio) || 0.8)); world.requestScan(400); });
+onPet('pet:ready', (p, d) => { p.caps = d.clips; p.ratio = Math.max(0.6, Math.min(1.25, Number(d.ratio) || 0.8)); p.setStride(Number(d.stride)); world.requestScan(400); });
 onPet('pet:failed', (p, m) => {
   console.error('модель не открылась:', m);
   p.setModel(...builtin(p === me ? store.data.model : friendProfile ? friendProfile.model : 'Cat'));
@@ -323,7 +323,7 @@ function writeDebug() {
     at: Date.now(), scans: world.scans, scanMs: world.scanMs, appears: world.appears || 0, paused: world.paused, menu: trayMenu().items.map((i) => (i.type === 'separator' ? '-' : `${i.type === 'checkbox' ? (i.checked ? '[x] ' : '[ ] ') : ''}${i.label}`)),
     screens: world.screens.map((s) => ({ rect: s.rect, work: s.work, scale: s.scale, fullscreen: s.fullscreen, scanned: Boolean(s.grid) })), explorer: world.explorer, servers,
     friend: friendProfile,
-    pets: world.pets.map((p) => ({ who: p.who, mode: p.mode, act: p.act, pos: p.pos, size: p.size, base: p.base, corner: p.corner, crowded: p.crowded, caps: p.caps, wears: p.wears, hwnd: p.hwnd, visible: p.win.isVisible(), rect: native.frame(p.hwnd) })),
+    ghost: world.ghost, mover: world.mover.alive, pets: world.pets.map((p) => ({ who: p.who, mode: p.mode, act: p.act, alpha: p.alpha, share: p.share, doubt: p.doubt, stride: p.stride, pos: p.pos, size: p.size, base: p.base, corner: p.corner, crowded: p.crowded, caps: p.caps, wears: p.wears, hwnd: p.hwnd, visible: p.win.isVisible(), rect: native.frame(p.hwnd) })),
   };
   fs.writeFile(`${debugFile}.tmp`, JSON.stringify(data), () => fs.rename(`${debugFile}.tmp`, debugFile, () => {}));
 }

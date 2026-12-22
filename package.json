@@ -39,11 +39,13 @@
       "!src/settings/settings.js",
       "!src/pet/pet.js",
       "!src/pet/actor.js",
-      "!src/pet/ragdoll.js"
+      "!src/pet/ragdoll.js",
+      "!src/pet/gaze.js"
     ],
     "asarUnpack": [
       "src/main/scan-worker.js",
-      "src/main/tether-worker.js",
+      "src/main/mover-worker.js",
+      "src/main/path.js",
       "node_modules/koffi/**",
       "node_modules/@koromix/**"
     ],

@@ -1,21 +1,24 @@
-// Рэгдолл: пока персонажа тащат или он падает, тело болтается по законам физики, а не по заготовленной анимации.
-// Туловище качается как маятник, а руки, ноги, голова, уши, хвост и крылья висят на нём и отстают по инерции.
+// Рэгдолл: пока персонажа тащат или он летит, тело болтается по законам физики, а не по заготовленной анимации.
+// Туловище наклоняется против движения на мягкой пружине, а руки, ноги, голова, уши, хвост и крылья висят на нём и отстают.
+// Сила болтанки плавно зависит от скорости: лёгкий сдвиг чуть покачивает, рывок делает персонажа тряпичным.
 // Единица длины: рост персонажа обычного размера. Скорости считаем относительно экрана, а не окошка персонажа.
 import * as THREE from 'three';
 
 const GRAVITY = 14;
-const AIR = 2.3; // сопротивление воздуха: из-за него всё, что болтается, вытягивается против движения
-const TOP_SPEED = 13; // быстрее не разгоняем, иначе при рывке через весь экран конечности закручивает
+const AIR = 2.4; // сопротивление воздуха: из-за него всё, что болтается, вытягивается против движения
+const TOP_SPEED = 12; // быстрее не разгоняем, иначе при рывке через весь экран конечности закручивает
 const CENTER = 0.45; // высота центра тяжести
+const STEP = 1 / 200; // шаг расчёта в секундах, не зависит от частоты монитора
+const FOLLOW = 34; // как быстро догоняем настоящее положение окошка: сглаживает неровные сообщения о сдвиге
 
 // limit: насколько сустав может отклониться от позы (радианы), stiff: насколько сильно тянется обратно по сравнению с GRAVITY.
 const KINDS = {
-  arm: { limit: 2, stiff: 2, damp: 2.5 },
-  leg: { limit: 1.1, stiff: 5, damp: 3 },
-  head: { limit: 0.42, stiff: 60, damp: 9 },
-  ear: { limit: 0.9, stiff: 26, damp: 5 },
-  tail: { limit: 0.9, stiff: 20, damp: 4 },
-  wing: { limit: 0.7, stiff: 20, damp: 5 },
+  arm: { limit: 2.1, stiff: 3, damp: 5 },
+  leg: { limit: 1.15, stiff: 7, damp: 6 },
+  head: { limit: 0.45, stiff: 60, damp: 11 },
+  ear: { limit: 0.9, stiff: 26, damp: 6 },
+  tail: { limit: 0.9, stiff: 20, damp: 5 },
+  wing: { limit: 0.7, stiff: 22, damp: 6 },
 };
 
 /** Что это за кость, по названию. null: часть туловища или кисть, отдельно не болтается. */
@@ -129,67 +132,68 @@ function dissect(inner) {
   return { links, ends };
 }
 
-const LIVE = new Set(['pulled', 'drag', 'fall', 'flop']);
+const LOOSE = new Set(['drag', 'fly', 'flop']); // в этих состояниях болтается полностью, как бы медленно ни двигался
+const smooth = (v, a, b) => { const k = Math.max(0, Math.min(1, (v - a) / (b - a))); return k * k * (3 - 2 * k); };
+const soft = (v, max) => max * Math.tanh(v / max);
 
 export class Ragdoll {
-  /** @param actor из loadActor @param {THREE.Group} body группа вокруг всего персонажа: её наклоняет маятник */
+  /** @param actor из loadActor @param {THREE.Group} body группа вокруг всего персонажа: её наклоняет пружина */
   constructor(actor, body) {
     this.body = body;
     const { links, ends } = actor.flat ? { links: [], ends: [] } : dissect(actor.inner);
     this.links = links;
     this.ends = ends;
     this.half = Math.min(0.38, Math.max(0.16, actor.ratio * 0.36)); // толщина лёжа
-    this.world = new THREE.Vector3(); // насколько окошко уехало с начала времён
+    this.target = new THREE.Vector2(); // насколько окошко уехало с начала времён
+    this.world = new THREE.Vector3(); // то же самое, но сглаженное
+    this.speed = new THREE.Vector2();
+    this.jerk = new THREE.Vector2(); // ускорение
     this.weight = 0; // 0: обычная анимация, 1: полностью тряпичный
     this.angle = 0;
     this.spin = 0;
-    this.com = new THREE.Vector2(); // центр тяжести в координатах экрана
-    this.push = new THREE.Vector2();
     this.pin = new THREE.Vector2(0, 0.72); // за что держим
-    this.base = 'pin'; // pin: висит на точке, floor: лежит на полу
-    this.slip = new THREE.Vector2(); // сглаживает переход между висением и лежанием
+    this.lying = 0; // 0: висит на точке, 1: лежит на полу
+    this.side = 1; // в какую сторону падает
+    this.squash = 0;
+    this.squashSpeed = 0;
+    this.crouch = 0;
     this.act = 'idle';
     this.moved = false;
+    this.rest = 0;
   }
 
-  get awake() { return this.weight > 0; }
+  /** Нужно ли сейчас рисовать каждый кадр. */
+  get awake() { return this.weight > 0.01 || Math.abs(this.squash) > 0.004 || Math.abs(this.squashSpeed) > 0.05; }
 
   /** Окошко персонажа сдвинулось на экране. */
   shift(dx, dy) {
-    this.world.x += dx;
-    this.world.y += dy;
+    this.target.x += dx;
+    this.target.y += dy;
+    this.rest = 0;
   }
 
   /** За что схватили: точка относительно ног, в долях роста. */
-  grab(x, y) { this.rehang(() => this.pin.set(Math.max(-0.28, Math.min(0.28, x)), Math.max(0.6, Math.min(0.92, y)))); }
+  grab(x, y) { this.hook = { x: Math.max(-0.28, Math.min(0.28, x)), y: Math.max(0.6, Math.min(0.92, y)) }; }
 
-  /** Меняет точку опоры без рывка: разница потом плавно сойдёт на нет. */
-  rehang(change) {
-    const before = this.middle(new THREE.Vector2());
-    change();
-    this.slip.add(before).sub(this.middle(new THREE.Vector2()));
-    this.hanging = false;
+  /** Ударился: о пол (floor), край экрана (wall) или верх (top). Скорость удара в ростах в секунду, y вниз. */
+  hit(kind, vx, vy) {
+    if (kind === 'wall') { this.spin += soft(vx * 0.9, 9); return; }
+    this.squashSpeed -= Math.min(5.5, Math.abs(vy) * 0.32) * (kind === 'top' ? 0.5 : 1);
+    if (Math.abs(vx) > 0.4) this.side = vx > 0 ? -1 : 1;
+    else if (Math.abs(this.angle) > 0.06) this.side = Math.sign(this.angle);
+    this.spin += this.side * Math.min(5, Math.abs(vx) * 0.55);
   }
+
+  /** Толчок пружины роста: минус сжимает, плюс вытягивает. */
+  kick(v) { this.squashSpeed += v; }
 
   setAct(act) {
     if (act === this.act) return;
-    if (act === 'pulled') this.rehang(() => this.pin.set(0, 0.72));
-    const next = act === 'flop' ? 'floor' : LIVE.has(act) ? 'pin' : this.base;
-    if (next !== this.base) {
-      this.rehang(() => { this.base = next; });
-      if (next === 'floor' && Math.abs(this.angle) < 0.05) this.angle = Math.random() < 0.5 ? -0.05 : 0.05;
-    }
+    this.crouch = act === 'crouch' ? -0.15 : 0;
+    if (this.act === 'crouch' && act === 'jump') this.kick(3.2);
+    if (act === 'drag' || act === 'pulled') this.hook = this.hook && act === 'drag' ? this.hook : { x: 0, y: 0.72 };
+    if (act === 'flop' && Math.abs(this.angle) < 0.03) this.angle = 0.03 * this.side;
     this.act = act;
-  }
-
-  /** Где сейчас середина туловища относительно ног, без сглаживания. */
-  middle(out) {
-    const c = Math.cos(this.angle);
-    const s = Math.sin(this.angle);
-    if (this.base === 'floor') return out.set(0, CENTER * Math.abs(c) + this.half * Math.abs(s));
-    const x = -this.pin.x;
-    const y = CENTER - this.pin.y;
-    return out.set(this.pin.x + x * c - y * s, this.pin.y + x * s + y * c);
   }
 
   /** Возвращает костям позу из анимации. Нужно вызвать перед следующим шагом анимации. */
@@ -200,89 +204,106 @@ export class Ragdoll {
     for (const e of this.ends) { e.bone.position.copy(e.pos); e.bone.quaternion.copy(e.quat); }
   }
 
+  /** Стоит ли что-то считать: окошко неподвижно и тело успокоилось. */
+  get still() {
+    return !this.weight && !LOOSE.has(this.act) && !this.crouch && Math.abs(this.angle) < 0.002 && Math.abs(this.squash) < 0.002
+      && Math.abs(this.squashSpeed) < 0.02 && this.speed.lengthSq() < 1e-4 && Math.hypot(this.target.x - this.world.x, this.target.y - this.world.y) < 1e-3;
+  }
+
   step(dt, size) {
-    const live = LIVE.has(this.act);
-    if (!live && !this.weight) return;
-    const fresh = !this.weight;
-    this.weight = live ? this.weight + (1 - this.weight) * (1 - Math.exp(-dt * 26)) : this.weight * Math.exp(-dt * 5.5);
-    this.swing(dt, size, live);
-    if (!live && this.weight < 0.012 && Math.abs(this.angle) < 0.01 && Math.abs(this.spin) < 0.05) {
-      this.weight = 0;
-      this.angle = 0;
-      this.spin = 0;
-      this.base = 'pin';
-      this.slip.set(0, 0);
+    if (this.still) return;
+    const n = Math.max(1, Math.min(12, Math.round(dt / STEP)));
+    const h = dt / n;
+    for (let i = 0; i < n; i++) {
+      this.glide(h);
+      this.sway(h);
+      this.pose(size);
+      if (this.weight) this.limbs(h, size, i === n - 1);
     }
-    this.slip.multiplyScalar(Math.exp(-dt * 14));
-    const mid = this.middle(new THREE.Vector2()).add(this.slip);
+    if (!this.weight) for (const l of this.links) l.awake = false;
+  }
+
+  /** Плавно догоняет окошко и оценивает скорость и ускорение без дрожи. */
+  glide(h) {
+    const ax = FOLLOW * FOLLOW * (this.target.x - this.world.x) - 2 * FOLLOW * this.speed.x;
+    const ay = FOLLOW * FOLLOW * (this.target.y - this.world.y) - 2 * FOLLOW * this.speed.y;
+    this.speed.x += ax * h;
+    this.speed.y += ay * h;
+    this.world.x += this.speed.x * h;
+    this.world.y += this.speed.y * h;
+    const k = 1 - Math.exp(-h * 18);
+    this.jerk.x += (ax - this.jerk.x) * k;
+    this.jerk.y += (ay - this.jerk.y) * k;
+
+    const loose = LOOSE.has(this.act);
+    const energy = this.speed.length() + this.jerk.length() * 0.035;
+    const want = loose ? 1 : smooth(energy, 0.7, 4.2);
+    this.weight += (want - this.weight) * (1 - Math.exp(-h * (want > this.weight ? 16 : 4.2)));
+    if (!loose && want === 0 && this.weight < 0.006) this.weight = 0;
+  }
+
+  /** Наклон туловища и пружина роста. */
+  sway(h) {
+    const hook = this.hook || { x: 0, y: 0.72 };
+    const k = 1 - Math.exp(-h * 11);
+    this.pin.x += (hook.x - this.pin.x) * k;
+    this.pin.y += (hook.y - this.pin.y) * k;
+    const flop = this.act === 'flop';
+    this.lying += ((flop ? 1 : 0) - this.lying) * (1 - Math.exp(-h * (flop ? 13 : 5)));
+
+    if (flop) {
+      this.spin += this.side * 24 * Math.sin(Math.min(Math.PI / 2, Math.abs(this.angle) + 0.3)) * h;
+      this.spin *= Math.exp(-h * 0.8);
+      this.angle += this.spin * h;
+      if (Math.abs(this.angle) > 1.45 && Math.sign(this.angle) === Math.sign(this.spin)) { this.angle = Math.sign(this.angle) * 1.45; this.spin *= -0.24; }
+    } else {
+      // Ноги отстают от движения: едем вправо, тело наклоняется так, что голова впереди, а ноги тянутся следом.
+      let lean = 0;
+      if (LOOSE.has(this.act) || this.weight > 0) lean = -soft(this.speed.x * 0.15 + this.jerk.x * 0.014, 1.05) * (LOOSE.has(this.act) ? 1 : this.weight);
+      if (this.act === 'drag') lean += Math.atan2(this.pin.x, Math.max(0.2, this.pin.y - CENTER)) * 0.7; // держат за бок: перевешивает
+      const up = this.act === 'drag' || this.act === 'pulled' || this.act === 'fly';
+      const stiff = up ? 62 : 74;
+      this.spin += (stiff * (lean - this.angle) - (up ? 8.6 : 12.5) * this.spin) * h;
+      this.angle += this.spin * h;
+    }
+
+    const stretch = this.crouch + (LOOSE.has(this.act) && !flop ? Math.max(-0.05, Math.min(0.08, Math.abs(this.speed.y) * 0.012)) : 0);
+    this.squashSpeed += (430 * (stretch - this.squash) - 19 * this.squashSpeed) * h;
+    this.squash = Math.max(-0.32, Math.min(0.24, this.squash + this.squashSpeed * h));
+  }
+
+  /** Ставит туловище: висит на точке, за которую держат, или лежит на полу. */
+  pose(size) {
     const c = Math.cos(this.angle);
     const s = Math.sin(this.angle);
+    const x = -this.pin.x;
+    const y = CENTER - this.pin.y;
+    const hangX = this.pin.x + x * c - y * s;
+    const hangY = this.pin.y + x * s + y * c;
+    const floorY = CENTER * Math.abs(c) + this.half * Math.abs(s);
+    // Стоящий на ногах качается от пола, а не от груди: иначе ноги скользят.
+    const legs = 1 - Math.min(1, this.weight * 1.4);
+    const standX = -CENTER * s;
+    const standY = CENTER * c;
+    const airX = hangX + (standX - hangX) * legs;
+    const airY = hangY + (standY - hangY) * legs;
+    const mx = airX * (1 - this.lying);
+    const my = airY + (floorY - airY) * this.lying;
     this.body.rotation.z = this.angle;
-    this.body.position.set((mid.x + CENTER * s) * size, (mid.y - CENTER * c) * size, 0);
-    if (this.weight) this.limbs(dt, size, fresh);
+    this.body.position.set((mx + CENTER * s) * size, (my - CENTER * c) * size, 0);
   }
 
-  /** Туловище. */
-  swing(dt, size, live) {
-    if (!live || this.base === 'floor') this.hanging = false;
-    if (this.base === 'floor') {
-      if (live) {
-        const side = Math.sign(this.angle) || 1;
-        this.spin += side * 24 * Math.sin(Math.min(Math.PI / 2, Math.abs(this.angle) + 0.3)) * dt;
-        this.angle += this.spin * dt;
-        if (Math.abs(this.angle) > 1.45) { this.angle = side * 1.45; this.spin *= -0.28; }
-      } else this.upright(dt);
-      return;
-    }
-    const px = this.world.x + this.pin.x * size;
-    const py = this.world.y + this.pin.y * size;
-    const rx = -this.pin.x;
-    const ry = CENTER - this.pin.y;
-    const len = Math.max(0.16, Math.hypot(rx, ry)) * size;
-    const rest = Math.atan2(ry, rx);
-    if (!live) { this.upright(dt); return; }
-    if (!this.hanging) {
-      this.hanging = true;
-      this.com.set(px + Math.cos(rest + this.angle) * len, py + Math.sin(rest + this.angle) * len);
-      this.push.set(0, 0);
-    }
-    const air = Math.exp(-AIR * dt);
-    this.push.multiplyScalar(air);
-    this.push.y -= GRAVITY * Math.sqrt(size) * dt;
-    const bx = this.com.x;
-    const by = this.com.y;
-    let x = bx + this.push.x * dt - px;
-    let y = by + this.push.y * dt - py;
-    let angle = Math.atan2(y, x) - rest;
-    angle = Math.atan2(Math.sin(angle), Math.cos(angle));
-    angle -= angle * Math.min(1, 1.6 * dt); // мышцы чуть-чуть держат
-    const cap = 1.2;
-    if (Math.abs(angle) > cap) angle = Math.sign(angle) * cap;
-    x = Math.cos(rest + angle) * len;
-    y = Math.sin(rest + angle) * len;
-    this.com.set(px + x, py + y);
-    this.push.set((this.com.x - bx) / dt, (this.com.y - by) / dt).clampLength(0, TOP_SPEED);
-    this.spin = Math.max(-14, Math.min(14, (angle - this.angle) / dt));
-    this.angle = angle;
-  }
-
-  /** Встаёт на ноги, чуть покачнувшись. */
-  upright(dt) {
-    const steps = Math.max(1, Math.ceil(dt / 0.012));
-    for (let i = 0; i < steps; i++) {
-      this.spin += (-130 * this.angle - 15 * this.spin) * (dt / steps);
-      this.angle += this.spin * (dt / steps);
-    }
-  }
-
-  /** Руки, ноги, голова и всё остальное, что болтается. */
-  limbs(dt, size, fresh) {
+  /** Руки, ноги, голова и всё остальное, что болтается. last: последний мелкий шаг кадра, пора повернуть кости. */
+  limbs(h, size, last) {
+    this.restore();
     this.body.updateWorldMatrix(true, true);
     for (const e of this.ends) e.rel.copy(e.link.bone.matrixWorld).invert().multiply(e.bone.matrixWorld);
-    const air = Math.exp(-AIR * dt);
+    const air = Math.exp(-AIR * h);
+    const root2 = Math.sqrt(size);
     // В свободном падении веса почти нет: руки и ноги разлетаются.
-    const fall = GRAVITY * Math.sqrt(size) * dt * (this.act === 'fall' ? 0.1 : 1);
+    const fall = GRAVITY * root2 * h * (this.act === 'fly' ? 0.12 : 1);
     const middle = this.world.x + this.body.position.x;
+    const sink = this.speed.y;
     for (const l of this.links) {
       const { bone, rule, at, speed } = l;
       l.pose.copy(bone.quaternion);
@@ -292,34 +313,34 @@ export class Ragdoll {
       const len = aim.length() || 1e-4;
       aim.divideScalar(len);
       const root = root3.copy(joint).add(this.world);
-      if (fresh || !l.awake) { l.awake = true; at.copy(root).addScaledVector(aim, len); speed.set(0, 0, 0); l.root = (l.root || new THREE.Vector3()).copy(root); }
+      if (!l.awake) { l.awake = true; at.copy(root).addScaledVector(aim, len); l.root = (l.root || new THREE.Vector3()).copy(root); speed.set(this.speed.x, this.speed.y, 0); }
 
-      const calm = Math.min(1, rule.damp * dt);
+      const calm = 1 - Math.exp(-rule.damp * h);
       speed.multiplyScalar(air);
-      const sink = (root.y - l.root.y) / dt;
-      speed.x += ((root.x - l.root.x) / dt - speed.x) * calm;
-      speed.y += (sink - speed.y) * calm;
-      if (sink < -1 && (l.kind === 'arm' || l.kind === 'leg')) speed.x += Math.sign(root.x - middle) * Math.min(14, -3 * sink) * dt * (l.kind === 'arm' ? 1 : 0.4);
-      speed.z += ((root.z - l.root.z) / dt - speed.z) * Math.min(1, 8 * dt);
+      speed.x += ((root.x - l.root.x) / h - speed.x) * calm;
+      speed.y += ((root.y - l.root.y) / h - speed.y) * calm;
+      speed.z += ((root.z - l.root.z) / h - speed.z) * (1 - Math.exp(-9 * h));
       l.root.copy(root);
+      if (sink < -0.8 && (l.kind === 'arm' || l.kind === 'leg')) speed.x += Math.sign(root.x - middle) * Math.min(16, -3.2 * sink) * h * (l.kind === 'arm' ? 1 : 0.4);
       speed.y -= fall;
-      const pull = Math.min((rule.stiff * Math.sqrt(size) * dt) / len, 0.5 / dt);
       goal.copy(root).addScaledVector(aim, len).sub(at);
-      speed.addScaledVector(goal, pull);
+      speed.addScaledVector(goal, Math.min((rule.stiff * root2 * h) / len, 0.4 / h));
 
       was.copy(at);
-      at.addScaledVector(speed, dt);
-      if (this.base === 'floor') at.y = Math.max(at.y, this.world.y + 0.05 * size);
+      at.addScaledVector(speed, h);
+      if (this.lying > 0.3) at.y = Math.max(at.y, this.world.y + 0.05 * size);
       dir.copy(at).sub(root);
       if (dir.lengthSq() < 1e-10) dir.copy(aim); else dir.normalize();
+      // Чем ближе сустав к своему пределу, тем туже гнётся. Жёсткого упора нет, поэтому нет и рывка.
       const bend = Math.acos(Math.max(-1, Math.min(1, dir.dot(aim))));
-      if (bend > l.limit) {
+      const eased = bend / (1 + (bend / l.limit) ** 4) ** 0.25;
+      if (bend - eased > 1e-4) {
         axis.crossVectors(aim, dir);
         if (axis.lengthSq() < 1e-8) axis.set(0, 0, 1); else axis.normalize();
-        dir.copy(aim).applyAxisAngle(axis, l.limit);
+        dir.copy(aim).applyAxisAngle(axis, eased);
       }
       at.copy(root).addScaledVector(dir, len);
-      speed.copy(at).sub(was).divideScalar(dt).clampLength(0, TOP_SPEED);
+      speed.copy(at).sub(was).divideScalar(h).clampLength(0, TOP_SPEED);
 
       turn.setFromUnitVectors(aim, dir);
       if (this.weight < 1) turn.slerp(same, 1 - this.weight);
@@ -328,14 +349,15 @@ export class Ragdoll {
       bone.quaternion.copy(above.invert().multiply(turn.multiply(whole)));
       bone.updateWorldMatrix(false, false);
     }
+    this.moved = true;
     for (const e of this.ends) {
       e.pos.copy(e.bone.position);
       e.quat.copy(e.bone.quaternion);
+      if (!last) continue;
       mat.copy(e.bone.parent.matrixWorld).invert().multiply(e.link.bone.matrixWorld).multiply(e.rel);
       mat.decompose(e.bone.position, e.bone.quaternion, junk);
       e.bone.updateWorldMatrix(false, false);
     }
-    this.moved = true;
   }
 }
 
