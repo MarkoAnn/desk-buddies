@@ -97,12 +97,13 @@ api.onState((s) => {
   }
   if (s.name !== undefined) nameTag.textContent = s.name;
   if (state.alpha < 0.6) bubble.classList.remove('on');
+  wake();
 });
 
 // Окошко сдвинули: тело об этом узнаёт и отстаёт по инерции.
-api.onShift(({ x, y }) => { if (doll) doll.shift(x, -y); });
+api.onShift(({ x, y }) => { if (doll) { doll.shift(x, -y); wake(); } });
 api.onGrab(({ x, y }) => { if (doll) doll.grab(x, y); });
-api.onImpact(({ kind, vx, vy }) => { if (doll) doll.hit(kind, vx, vy); });
+api.onImpact(({ kind, vx, vy }) => { if (doll) { doll.hit(kind, vx, vy); wake(); } });
 api.onLook((p) => { if (gaze) gaze.look(p); });
 
 let bubbleTimer = 0;
@@ -174,10 +175,33 @@ let last = performance.now();
 let zzz = 0;
 let blank = false;
 let frozen = false; // компьютер заблокирован: рисовать не для кого
-api.onFreeze((v) => { frozen = v; });
-function frame(now) {
+api.onFreeze((v) => { frozen = v; if (!v) wake(); });
+
+let napTimer = 0;
+/** Просим следующий кадр только тогда, когда он нужен: пока персонаж спокоен, компьютер между кадрами отдыхает. */
+function next() {
+  if (frozen) { resting = true; return; }
+  const ms = pause();
+  if (ms < 12) requestAnimationFrame(frame);
+  else napTimer = setTimeout(() => { napTimer = 0; requestAnimationFrame(frame); }, ms - 7);
+}
+/** Случилось что-то важное: не ждём, рисуем ближайший кадр. */
+function wake() {
+  if (!napTimer && !resting) return;
+  clearTimeout(napTimer);
+  napTimer = 0;
+  resting = false;
   requestAnimationFrame(frame);
-  if (frozen || now - last < pause()) return;
+}
+let resting = false;
+
+function frame(now) {
+  if (frozen) { resting = true; return; }
+  try { draw(now); } finally { next(); }
+}
+
+function draw(now) {
+  if (now - last < pause()) return;
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
 

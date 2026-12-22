@@ -70,6 +70,7 @@ app.whenReady().then(async () => {
   if (debugFile) setInterval(writeDebug, 250);
   if (debugFile && arg('wander')) setInterval(() => { for (const p of world.pets) if (p.mode === 'rest') p.moveAfter = 0; }, Number(arg('wander')) * 1000);
   if (debugFile && arg('meet')) setInterval(() => { world.duo.at = 0; }, Number(arg('meet')) * 1000);
+  if (debugFile && arg('nap')) setInterval(() => world.nap(!world.napping), Number(arg('nap')) * 1000);
   if (debugFile && process.argv.includes('--test-update')) testUpdate();
 });
 
@@ -263,7 +264,7 @@ function applyAutostart() {
 function openSettings(focus = '') {
   if (settings) { if (settings.isMinimized()) settings.restore(); settings.show(); settings.focus(); settings.webContents.send('focus', focus); return; }
   settings = new BrowserWindow({
-    width: 860, height: 760, minWidth: 620, minHeight: 520, title: 'Desk Buddies', backgroundColor: '#f3ecdf', autoHideMenuBar: true, show: false,
+    width: 1000, height: 780, minWidth: 560, minHeight: 480, title: 'Desk Buddies', backgroundColor: '#f3ecdf', autoHideMenuBar: true, show: false,
     icon: path.join(ASSETS, 'icon.png'),
     webPreferences: { preload: path.join(__dirname, '../settings/preload.js'), contextIsolation: true, sandbox: true },
   });
@@ -388,7 +389,7 @@ function writeDebug() {
     at: Date.now(), scans: world.scans, scanMs: world.scanMs, appears: world.appears || 0, paused: world.paused, menu: trayMenu().items.map((i) => (i.type === 'separator' ? '-' : `${i.type === 'checkbox' ? (i.checked ? '[x] ' : '[ ] ') : ''}${i.label}`)),
     screens: world.screens.map((s) => ({ rect: s.rect, work: s.work, scale: s.scale, fullscreen: s.fullscreen, scanned: Boolean(s.grid) })), explorer: world.explorer, servers,
     friend: friendProfile,
-    idle: world.idle, away, calm: world.calm, napping: world.napping, ghost: world.ghost, mover: world.mover.alive, pets: world.pets.map((p) => ({ who: p.who, mode: p.mode, act: p.act, alpha: p.alpha, snooze: p.snooze, dir: p.dir, share: p.share, doubt: p.doubt, stride: p.stride, pos: p.pos, size: p.size, base: p.base, corner: p.corner, crowded: p.crowded, caps: p.caps, wears: p.wears, hwnd: p.hwnd, visible: p.win.isVisible(), rect: native.frame(p.hwnd) })),
+    load: app.getAppMetrics().map((m) => [m.type, m.cpu.cumulativeCPUUsage, m.memory.workingSetSize, m.pid]), idle: world.idle, away, calm: world.calm, napping: world.napping, ghost: world.ghost, mover: world.mover.alive, pets: world.pets.map((p) => ({ who: p.who, mode: p.mode, act: p.act, alpha: p.alpha, snooze: p.snooze, dir: p.dir, share: p.share, doubt: p.doubt, stride: p.stride, pos: p.pos, size: p.size, base: p.base, corner: p.corner, crowded: p.crowded, caps: p.caps, wears: p.wears, hwnd: p.hwnd, visible: p.win.isVisible(), rect: native.frame(p.hwnd) })),
   };
   fs.writeFile(`${debugFile}.tmp`, JSON.stringify(data), () => fs.rename(`${debugFile}.tmp`, debugFile, () => {}));
 }
