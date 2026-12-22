@@ -196,7 +196,7 @@ function makeTray() {
 
 function refreshTray() {
   if (!tray || tray.isDestroyed()) return;
-  tray.setToolTip(updates.busy || `Соседики${friendProfile ? ` · ${friendProfile.name || 'друг'} в сети` : ''}`);
+  tray.setToolTip(updates.busy || `Desk Buddies${friendProfile ? ` · ${friendProfile.name || 'друг'} в сети` : ''}`);
   tray.setContextMenu(trayMenu());
 }
 
@@ -210,7 +210,7 @@ function applyAutostart() {
 function openSettings() {
   if (settings) { if (settings.isMinimized()) settings.restore(); settings.show(); settings.focus(); return; }
   settings = new BrowserWindow({
-    width: 860, height: 760, minWidth: 620, minHeight: 520, title: 'Соседики', backgroundColor: '#f3ecdf', autoHideMenuBar: true, show: false,
+    width: 860, height: 760, minWidth: 620, minHeight: 520, title: 'Desk Buddies', backgroundColor: '#f3ecdf', autoHideMenuBar: true, show: false,
     icon: path.join(ASSETS, 'icon.png'),
     webPreferences: { preload: path.join(__dirname, '../settings/preload.js'), contextIsolation: true, sandbox: true },
   });
@@ -223,7 +223,7 @@ function openSettings() {
   const toTray = () => {
     if (quitting || store.data.trayHint) return;
     store.save({ trayHint: true });
-    hint('Соседики остались возле часов', 'Нажми на значок с котиком, чтобы снова открыть настройки.');
+    hint('Desk Buddies остаются возле часов', 'Нажми на значок с котиком, чтобы снова открыть настройки.');
   };
   settings.on('minimize', () => { settings.hide(); toTray(); });
   settings.on('closed', () => { world.friendlyWindows.delete(hwnd); settings = null; toTray(); });

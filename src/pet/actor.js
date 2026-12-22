@@ -221,8 +221,8 @@ export class Performer {
       case 'sleep':
         if (this.has('lieDown')) { this.play('lieDown', { once: true }); this.onEnd = () => this.act === 'sleep' && this.play('sleep', { fade: 0.1, speed: 0.7 }); } else if (!this.play('sleep', { speed: 0.5 })) idle();
         break;
-      case 'jump': case 'fall': case 'drag': if (!this.play('air')) idle(); break;
-      case 'idle': idle(); break;
+      case 'jump': if (!this.play('air')) idle(); break;
+      case 'idle': case 'pulled': case 'drag': case 'fall': case 'flop': idle(); break; // остальное сделает рэгдолл
       default: if (!this.play(act)) idle();
     }
   }
@@ -244,8 +244,7 @@ export class Performer {
       case 'work': case 'look': case 'eat': if (!own(this.act)) rx = Math.max(0, Math.sin(t * 3)) * 0.18; break;
       case 'sit': if (!own('sit')) { sy = 0.88; sx = 1.05; } break;
       case 'sleep': if (!own('sleep')) { const b = Math.sin(t * 1.5) * 0.025; sy = 0.74 + b; sx = 1.12 - b; } break;
-      case 'drag': rz = Math.sin(t * 8) * 0.16; sy = 1.05; sx = 0.97; break;
-      case 'jump': case 'fall': sy = 1.06; sx = 0.96; break;
+      case 'jump': sy = 1.06; sx = 0.96; break;
       default:
     }
     y += this.actor.lift[this.act] || 0;

@@ -1,7 +1,7 @@
 {
-  "name": "sosediki",
-  "productName": "Sosediki",
-  "version": "1.1.0",
+  "name": "desk-buddies",
+  "productName": "Desk Buddies",
+  "version": "1.2.0",
   "description": "Маленькие друзья на рабочем столе",
   "main": "src/main/main.js",
   "private": true,
@@ -25,8 +25,8 @@
   },
   "author": "MarkoAnn",
   "build": {
-    "appId": "local.sosediki.app",
-    "productName": "Sosediki",
+    "appId": "local.deskbuddies.app",
+    "productName": "Desk Buddies",
     "directories": {
       "output": "dist",
       "buildResources": "assets"
@@ -38,10 +38,12 @@
       "package.json",
       "!src/settings/settings.js",
       "!src/pet/pet.js",
-      "!src/pet/actor.js"
+      "!src/pet/actor.js",
+      "!src/pet/ragdoll.js"
     ],
     "asarUnpack": [
       "src/main/scan-worker.js",
+      "src/main/tether-worker.js",
       "node_modules/koffi/**",
       "node_modules/@koromix/**"
     ],
@@ -56,8 +58,8 @@
     "nsis": {
       "oneClick": true,
       "perMachine": false,
-      "artifactName": "Sosediki-Setup.${ext}",
-      "shortcutName": "Соседики",
+      "artifactName": "DeskBuddies-Setup.${ext}",
+      "shortcutName": "Desk Buddies",
       "createDesktopShortcut": true,
       "runAfterFinish": true,
       "deleteAppDataOnUninstall": false
@@ -66,14 +68,14 @@
       {
         "provider": "github",
         "owner": "MarkoAnn",
-        "repo": "sosediki"
+        "repo": "desk-buddies"
       }
     ]
   },
-  "homepage": "https://github.com/MarkoAnn/sosediki",
+  "homepage": "https://github.com/MarkoAnn/desk-buddies",
   "repository": {
     "type": "git",
-    "url": "https://github.com/MarkoAnn/sosediki.git"
+    "url": "https://github.com/MarkoAnn/desk-buddies.git"
   },
   "overrides": {
     "electron-updater": {

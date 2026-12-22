@@ -5,7 +5,7 @@ const { app, dialog } = require('electron');
 const say = (e) => {
   const m = String((e && (e.code || e.message)) || e);
   if (/ENOTFOUND|ETIMEDOUT|ECONN|EAI_AGAIN|ERR_INTERNET|ERR_NAME|ERR_NETWORK|ERR_CONNECTION|ERR_TIMED|ERR_ADDRESS/i.test(m)) return 'Нет связи с GitHub. Проверь интернет и попробуй ещё раз.';
-  if (/404|NO_PUBLISHED|LATEST_VERSION/i.test(m)) return 'На GitHub пока нет готовых версий.';
+  if (/404|NO_PUBLISHED|LATEST_VERSION/i.test(m)) return 'Репозиторий на GitHub закрыт, поэтому новую версию отсюда не видно. Проверка заработает, когда его откроют.';
   if (/checksum|sha512/i.test(m)) return 'Файл обновления скачался с ошибкой. Попробуй ещё раз.';
   return `Не получилось обновиться: ${m.slice(0, 200)}`;
 };
@@ -51,9 +51,9 @@ class Updates {
     this.set('Проверяю обновления…');
     try {
       const version = await this.find();
-      if (!version) { this.set(''); this.tell('У тебя самая свежая версия.', `Соседики ${app.getVersion()}`); return; }
+      if (!version) { this.set(''); this.tell('У тебя самая свежая версия.', `Desk Buddies ${app.getVersion()}`); return; }
       const { response } = await dialog.showMessageBox({
-        type: 'info', title: 'Соседики', message: `Вышла новая версия: ${version}`, detail: `Сейчас стоит ${app.getVersion()}. Программа скачает обновление и перезапустится.`,
+        type: 'info', title: 'Desk Buddies', message: `Вышла новая версия: ${version}`, detail: `Сейчас стоит ${app.getVersion()}. Программа скачает обновление и перезапустится.`,
         buttons: ['Обновить', 'Позже'], defaultId: 0, cancelId: 1, noLink: true,
       });
       if (response !== 0) return;
@@ -72,7 +72,7 @@ class Updates {
     }
   }
 
-  tell(message, detail) { dialog.showMessageBox({ type: 'info', title: 'Соседики', message, detail, buttons: ['Хорошо'], noLink: true }); }
+  tell(message, detail) { dialog.showMessageBox({ type: 'info', title: 'Desk Buddies', message, detail, buttons: ['Хорошо'], noLink: true }); }
 }
 
 module.exports = { Updates, say };

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { loadActor, Performer, addLights, TILT, yawFor } from './actor.js';
+import { Ragdoll } from './ragdoll.js';
 
 const api = window.pet;
 const canvas = document.getElementById('view');
@@ -15,8 +16,10 @@ const scene = new THREE.Scene();
 addLights(scene);
 const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 30);
 
+const body = new THREE.Group(); // наклон, когда персонаж болтается
 const stage = new THREE.Group(); // рост и поворот
-scene.add(stage);
+body.add(stage);
+scene.add(body);
 
 const shadow = (() => {
   const c = document.createElement('canvas');
@@ -37,6 +40,7 @@ const shadow = (() => {
 })();
 
 let performer = null;
+let doll = null;
 let state = { act: 'idle', dir: 1, size: 1, visible: true };
 let shown = { size: 0.001, yaw: 0 };
 let loadId = 0;
@@ -67,6 +71,8 @@ api.onModel(async ({ bytes, type }) => {
   if (id !== loadId) return;
   if (performer) stage.remove(performer.actor.root);
   performer = new Performer(actor);
+  doll = new Ragdoll(actor, body);
+  doll.setAct(state.act);
   stage.add(actor.root);
   shown.size = 0.001; // новый персонаж мило вырастает из точки
   performer.set(state.act);
@@ -74,14 +80,19 @@ api.onModel(async ({ bytes, type }) => {
 });
 
 api.onState((s) => {
-  const landed = (state.act === 'jump' || state.act === 'fall') && s.act !== 'jump' && s.act !== 'fall' && s.act !== 'drag';
+  const landed = (state.act === 'jump' || state.act === 'fall') && !['jump', 'fall', 'drag', 'pulled', 'flop'].includes(s.act);
   state = { ...state, ...s };
   if (performer) {
     performer.set(state.act);
+    doll.setAct(state.act);
     if (landed) performer.bounce();
   }
   if (s.name !== undefined) nameTag.textContent = s.name;
 });
+
+// Окошко сдвинули: тело об этом узнаёт и отстаёт по инерции.
+api.onShift(({ x, y }) => { if (doll) doll.shift(x, -y); });
+api.onGrab(({ x, y }) => { if (doll) doll.grab(x, y); });
 
 let bubbleTimer = 0;
 api.onSay(({ text, ms }) => {
@@ -139,7 +150,8 @@ let last = performance.now();
 let zzz = 0;
 function frame(now) {
   requestAnimationFrame(frame);
-  if (now - last < 30) return; // около 30 кадров в секунду, чтобы не нагружать компьютер
+  // Обычно хватает 30 кадров в секунду, а когда персонаж болтается, рисуем плавно.
+  if (now - last < (doll && doll.awake ? 6 : 30)) return;
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   const want = state.visible ? state.size : 0;
@@ -152,11 +164,15 @@ function frame(now) {
   stage.rotation.y = shown.yaw;
   const k = Math.max(0.001, shown.size);
   stage.scale.set(flat && state.dir < 0 ? -k : k, k, k);
-  const air = state.act === 'jump' || state.act === 'fall' || state.act === 'drag';
+  const air = ['jump', 'fall', 'drag', 'pulled'].includes(state.act);
   shadow.scale.setScalar(k);
   shadow.material.opacity += ((air ? 0 : 1) - shadow.material.opacity) * Math.min(1, dt * 12);
 
-  if (performer) performer.update(dt);
+  if (performer) {
+    doll.restore();
+    performer.update(dt);
+    doll.step(Math.min(dt, 0.04), k);
+  }
   renderer.render(scene, camera);
   readProbe();
 

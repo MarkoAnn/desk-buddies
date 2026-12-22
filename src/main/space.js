@@ -133,15 +133,21 @@ function floorY(g, c0, c1, r) {
   const x1 = Math.min(c1 * CELL, g.sw);
   let row = (r + 1) * CELL;
   const end = Math.min(row + CELL, g.sh);
-  for (; row < end; row++) {
+  let prevLo = 255;
+  let prevHi = 0;
+  for (let y = row - 1; y < end; y++) {
     let lo = 255;
     let hi = 0;
     for (let x = x0; x < x1; x++) {
-      const v = g.lum[row * g.sw + x];
+      const v = g.lum[y * g.sw + x];
       if (v < lo) lo = v;
       if (v > hi) hi = v;
     }
-    if (hi - lo > 9) break;
+    // Сравниваем и со строкой выше: ровная серая полоса под белым полем это тоже пол.
+    if (y >= row && Math.max(hi, prevHi) - Math.min(lo, prevLo) > 9) { row = y; break; }
+    prevLo = lo;
+    prevHi = hi;
+    if (y === end - 1) row = end;
   }
   return { y: g.origin.y + row * g.shrink, edge: false };
 }
@@ -184,6 +190,7 @@ function scoreSpot(g, s, ctx, rnd) {
   if (ctx.from) score -= 26 * (Math.hypot(s.x - ctx.from.x, s.y - ctx.from.y) / diag);
   if (ctx.cursor && Math.hypot(s.x - ctx.cursor.x, s.y - s.ch * g.px / 2 - ctx.cursor.y) < 260) score -= 45;
   if (s.y < g.work.top + (g.work.bottom - g.work.top) * 0.3) score -= 8;
+  if (ctx.prefer) score -= 60 * (Math.hypot(s.x - ctx.prefer.x, s.y - ctx.prefer.y) / diag);
   if (ctx.friend) {
     const d = Math.hypot(s.x - ctx.friend.x, s.y - ctx.friend.y);
     if (d < 420) score += 14; // вместе уютнее
@@ -194,19 +201,22 @@ function scoreSpot(g, s, ctx, rnd) {
 /**
  * Лучшее место. sizes: варианты роста от большего к меньшему, ratio: ширина / рост.
  * Всегда что-то возвращает: если пусто нигде нет, берёт наименее занятый участок у нижнего края.
+ * only: искать только внутри этого окна. Тогда, если места нет, вернёт null. prefer: к какой точке тянуться.
  */
-function chooseSpot(g, { sizes, ratio, taken = [], from, cursor, friend, rnd = Math.random }) {
+function chooseSpot(g, { sizes, ratio, taken = [], from, cursor, friend, prefer, only = 0, rnd = Math.random }) {
   for (const h of sizes) {
     const w = h * ratio;
     let best = null;
     let bestScore = -Infinity;
     for (const s of findSpots(g, w, h)) {
+      if (only && hwndOf(g, s.zone) !== only) continue;
       if (taken.some((t) => overlaps(s.x, s.y, w, h, t, 6))) continue;
-      const score = scoreSpot(g, s, { from, cursor, friend }, rnd);
+      const score = scoreSpot(g, s, { from, cursor, friend, prefer }, rnd);
       if (score > bestScore) { bestScore = score; best = s; }
     }
     if (best) return { x: best.x, y: best.y, size: h, edge: best.edge, hwnd: hwndOf(g, best.zone), crowded: false, score: bestScore };
   }
+  if (only) return null;
   const h = sizes[sizes.length - 1];
   const w = h * ratio;
   const { cw, ch } = boxCells(g, w, h);
@@ -232,7 +242,7 @@ function hwndOf(g, zone) {
 function stillFree(g, x, y, w, h) {
   const { cw, ch } = boxCells(g, w * 0.8, h * 0.9);
   const c = Math.round((x - g.origin.x) / g.px - cw / 2);
-  const r1 = Math.min(g.rows, Math.round((y - g.origin.y) / g.px));
+  const r1 = Math.min(g.rows, Math.floor((y - g.origin.y + 1) / g.px)); // клетку, где начинается пол, не считаем
   const c0 = Math.max(0, Math.min(g.cols - cw, c));
   if (r1 - ch < 0) return false;
   return sum(g.iBusy, g.cols, c0, r1 - ch, c0 + cw, r1) <= 0.1 * cw * ch;
@@ -241,7 +251,7 @@ function stillFree(g, x, y, w, h) {
 /** Отрезок [min, max], по которому можно гулять влево и вправо, не наступая на содержимое. */
 function walkRange(g, x, y, w, h) {
   const { cw, ch } = boxCells(g, w, h);
-  const r1 = Math.min(g.rows, Math.round((y - g.origin.y) / g.px - 0.3));
+  const r1 = Math.min(g.rows, Math.floor((y - g.origin.y + 1) / g.px));
   const start = Math.max(0, Math.min(g.cols - cw, Math.round((x - g.origin.x) / g.px - cw / 2)));
   if (r1 - ch < 0 || !clear(g, start, r1 - ch, start + cw, r1, 0.04)) return { min: x, max: x };
   const zoneAt = (c) => g.zone[(r1 - 1) * g.cols + c + (cw >> 1)];
@@ -270,10 +280,26 @@ function floorBelow(g, x, y, w, h) {
   return { x: Math.max(g.work.left + w / 2, Math.min(g.work.right - w / 2, x)), y: f.y, hwnd: hwndOf(g, g.zone[(r - 1) * g.cols + c + (cw >> 1)]) };
 }
 
+/** Куда упадёт, если отпустить над точкой (x, y): пролетает мимо занятого до первого свободного места и встаёт там на пол. */
+function landing(g, x, y, w, h) {
+  const { cw, ch } = boxCells(g, w, h);
+  const c = Math.max(0, Math.min(g.cols - cw, Math.round((x - g.origin.x) / g.px - cw / 2)));
+  for (let r = Math.max(ch, Math.floor((y - g.origin.y) / g.px)); r <= g.rows; r++) {
+    if (clear(g, c, r - ch, c + cw, r)) return floorBelow(g, x, g.origin.y + r * g.px, w, h);
+  }
+  return null;
+}
+
 function hwndAt(g, x, y) {
   const c = Math.floor((x - g.origin.x) / g.px);
   const r = Math.floor((y - g.origin.y) / g.px);
   return c < 0 || r < 0 || c >= g.cols || r >= g.rows ? 0 : hwndOf(g, g.zone[r * g.cols + c]);
 }
 
-module.exports = { CELL, DESKTOP, BLOCKED, buildGrid, findSpots, chooseSpot, stillFree, walkRange, floorBelow, hwndAt, overlaps };
+/** Окно, на верхнем крае которого стоит персонаж. 0, если под ногами не крышка окна. */
+function roofUnder(g, x, y) {
+  const w = g.windows.find((b) => x > b.left && x < b.right && y >= b.top - 4 && y < b.bottom);
+  return w && Math.abs(w.top - y) <= 4 ? w.hwnd : 0;
+}
+
+module.exports = { CELL, DESKTOP, BLOCKED, buildGrid, findSpots, chooseSpot, stillFree, walkRange, floorBelow, landing, hwndAt, roofUnder, overlaps };

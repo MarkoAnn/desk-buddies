@@ -34,7 +34,7 @@ class Link extends EventEmitter {
     this.me = me;
     this.id = crypto.randomBytes(6).toString('hex');
     this.room = deriveRoom(code);
-    const base = `sosediki/v1/${this.room.topic}`;
+    const base = `desk-buddies/v1/${this.room.topic}`;
     this.base = base;
     this.clients = this.brokers.map((url, index) => {
       const client = mqtt.connect(url, {

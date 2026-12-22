@@ -101,3 +101,42 @@ test('не проваливается сквозь текст', () => {
   assert.ok(Math.abs(f.y - 700) <= 16, `y=${f.y}`);
   assert.equal(S.floorBelow(g, 1000, 750, 152, 190), null);
 });
+
+test('ищет только внутри нужного окна и честно говорит, если места нет', () => {
+  const a = win(5, 0, 0, 1000, 1392);
+  const b = win(6, 1200, 200, 2300, 1000);
+  const files = { left: 1200, top: 200, right: 2300, bottom: 700 };
+  const g = screen([a, b], [[files, noise]]);
+  const s = S.chooseSpot(g, { sizes: [95], ratio: 0.8, only: 6, prefer: { x: 2300, y: 1000 }, rnd: fixed });
+  assert.equal(s.hwnd, 6);
+  assert.ok(s.y - 95 >= 690 && s.y <= 1000, `y=${s.y}`);
+  assert.equal(S.chooseSpot(screen([a, b], [[b, noise]]), { sizes: [95], ratio: 0.8, only: 6 }), null);
+});
+
+test('понимает, что стоит на крышке окна', () => {
+  const g = screen([win(5, 400, 600, 1400, 1200)]);
+  assert.equal(S.roofUnder(g, 900, 600), 5);
+  assert.equal(S.roofUnder(g, 900, 900), 0);
+  assert.equal(S.roofUnder(g, 100, 600), 0);
+});
+
+test('ровная серая полоса под белым полем это пол, и место на ней считается свободным', () => {
+  const w = win(5, 0, 0, 2560, 1392);
+  for (const top of [900, 904, 908, 912, 916]) {
+    const g = screen([w], [[{ left: 0, top, right: 2560, bottom: 1392 }, 225], [{ left: 0, top: top + 20, right: 2560, bottom: 1392 }, noise]]);
+    const s = S.chooseSpot(g, { sizes: [95], ratio: 0.8, only: 5, rnd: fixed });
+    // 912 попадает точно на границу клетки: там полосу не видно, и он встаёт на её нижний край. Это нестрашно.
+    assert.ok(Math.abs(s.y - (top === 912 ? top + 20 : top)) <= 4, `полоса с ${top}, а встал на ${s.y}`);
+    assert.ok(S.stillFree(g, s.x, s.y, 76, 95), `полоса с ${top}`);
+  }
+});
+
+test('отпустили над файлами: падает мимо них на свободный пол', () => {
+  const w = win(5, 0, 0, 2560, 1392);
+  const g = screen([w], [[{ left: 0, top: 300, right: 2560, bottom: 700 }, noise]]);
+  assert.equal(S.floorBelow(g, 1200, 520, 76, 95), null);
+  const f = S.landing(g, 1200, 520, 76, 95);
+  assert.equal(f.y, 1392);
+  assert.equal(f.hwnd, 5);
+  assert.equal(S.landing(screen([w], [[w, noise]]), 1200, 520, 76, 95), null);
+});

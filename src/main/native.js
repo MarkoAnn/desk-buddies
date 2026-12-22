@@ -21,6 +21,9 @@ const GetWindowRect = user32.func('bool __stdcall GetWindowRect(intptr_t, _Out_ 
 const GetClassNameW = user32.func('int __stdcall GetClassNameW(intptr_t, _Out_ uint16_t*, int)');
 const GetWindowThreadProcessId = user32.func('uint32 __stdcall GetWindowThreadProcessId(intptr_t, _Out_ uint32*)');
 const GetWindowLongW = user32.func('int32 __stdcall GetWindowLongW(intptr_t, int)');
+const WinEventProc = koffi.proto('void __stdcall WinEventProc(intptr_t, uint32, intptr_t, int32, int32, uint32, uint32)');
+const SetWinEventHook = user32.func('SetWinEventHook', 'intptr_t', ['uint32', 'uint32', 'intptr_t', koffi.pointer(WinEventProc), 'uint32', 'uint32', 'uint32']);
+const UnhookWinEvent = user32.func('bool __stdcall UnhookWinEvent(intptr_t)');
 const GetForegroundWindow = user32.func('intptr_t __stdcall GetForegroundWindow()');
 const GetCursorPos = user32.func('bool __stdcall GetCursorPos(_Out_ POINT*)');
 const SetWindowPos = user32.func('bool __stdcall SetWindowPos(intptr_t, intptr_t, int, int, int, int, uint32)');
@@ -62,6 +65,12 @@ function pidOf(hwnd) {
 function frame(hwnd) {
   const r = {};
   if (DwmRect(hwnd, 9, r, 16) === 0 && r.right > r.left) return r;
+  return GetWindowRect(hwnd, r) ? r : null;
+}
+
+/** Границы окна вместе с невидимой рамкой. Быстрее, чем frame. */
+function bounds(hwnd) {
+  const r = {};
   return GetWindowRect(hwnd, r) ? r : null;
 }
 
@@ -142,6 +151,36 @@ function hideFromCapture(hwnd, hidden) {
   return SetWindowDisplayAffinity(hwnd, hidden ? 0x11 : 0);
 }
 
+// --- Слежка за сдвигом окна. Windows зовёт нас сама, сразу после того как окно сдвинулось. ---
+
+const LOCATION_CHANGE = 0x800b;
+const watched = new Map(); // hwnd -> { hook, fns }
+let onMove = null;
+
+/** Зовёт fn при каждом сдвиге окна. Возвращает функцию, которая прекращает слежку. */
+function watch(hwnd, fn) {
+  if (!onMove) {
+    onMove = koffi.register((hook, event, h, object) => {
+      const w = object === 0 ? watched.get(h) : null;
+      if (!w) return;
+      for (const f of [...w.fns]) { try { f(); } catch (e) { console.error('слежка за окном:', e); } }
+    }, koffi.pointer(WinEventProc));
+  }
+  let w = watched.get(hwnd);
+  if (!w) {
+    const pid = [0];
+    const thread = GetWindowThreadProcessId(hwnd, pid);
+    w = { hook: SetWinEventHook(LOCATION_CHANGE, LOCATION_CHANGE, 0, onMove, pid[0], thread, 0), fns: new Set() };
+    watched.set(hwnd, w);
+  }
+  w.fns.add(fn);
+  return () => {
+    if (!w.fns.delete(fn) || w.fns.size) return;
+    watched.delete(hwnd);
+    if (w.hook) UnhookWinEvent(w.hook);
+  };
+}
+
 const isAlive = (h) => IsWindow(h) && IsWindowVisible(h) && !IsIconic(h) && !isCloaked(h);
 
-module.exports = { listWindows, fullscreenClass, listMonitors, frame, className, place, move, cursor, hideFromCapture, isAlive, GetForegroundWindow, pidOf };
+module.exports = { listWindows, fullscreenClass, listMonitors, frame, bounds, className, place, move, cursor, hideFromCapture, isAlive, watch, GetForegroundWindow, pidOf };

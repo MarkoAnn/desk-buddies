@@ -25,7 +25,7 @@ function normalizeCode(input) {
 
 function deriveRoom(code) {
   const raw = Buffer.from(code.replace(/-/g, ''), 'utf8');
-  const part = (info, len) => Buffer.from(crypto.hkdfSync('sha256', raw, 'sosediki-v1', info, len));
+  const part = (info, len) => Buffer.from(crypto.hkdfSync('sha256', raw, 'desk-buddies-v1', info, len));
   return { topic: part('topic', 16).toString('hex'), key: part('key', 32) };
 }
 

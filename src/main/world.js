@@ -4,6 +4,7 @@ const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const native = require('./native');
 const space = require('./space');
+const { Tether } = require('./tether');
 
 const SHRINK = 4;
 const SCAN_EVERY = 2500;
@@ -23,14 +24,18 @@ class World {
     this.ownPids = new Set([process.pid]);
     this.now = Date.now();
     this.nextScan = 0;
+    this.scanAt = 0; // когда начался последний удачный снимок
+    this.windowMovedAt = 0; // когда последний раз двигали окно, к которому привязан персонаж
     this.scans = 0;
     this.scanMs = 0;
     this.cursor = native.cursor();
+    this.tether = new Tether();
     this.lookScreens();
   }
 
   start() {
     this.running = true;
+    this.tether.start();
     this.worker = new Worker(path.join(__dirname, 'scan-worker.js').replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep));
     this.worker.on('error', (e) => { console.error('снимок экрана:', e); this.worker = null; });
     this.last = performance.now();
@@ -41,6 +46,8 @@ class World {
 
   async stop() {
     this.running = false;
+    for (const p of this.pets) p.unpin();
+    await this.tether.stop();
     clearInterval(this.lookTimer);
     clearTimeout(this.loopTimer);
     if (this.worker) await this.worker.terminate();
@@ -90,12 +97,15 @@ class World {
       try { p.tick(this, dt); p.sendCursor(this); } catch (e) { console.error('персонаж:', e); }
       if (p.busyMoving || p.hover) fast = true;
     }
-    if (this.now - (this.windowMovedAt || 0) < 600 || (this.explorer && this.pets.some((p) => p.corner))) fast = true;
+    if (this.now - this.windowMovedAt < 600) fast = true;
     this.loopTimer = setTimeout(() => this.loop(), fast ? 8 : 70);
   }
 
   /** Какие окна открыты и не идёт ли где-то что-то на весь экран. */
   look() {
+    // Пока окно тащат, не отвлекаемся на долгие проверки: важнее успевать за ним.
+    if (Date.now() - this.windowMovedAt < 160 && Date.now() - this.lookedAt < 700) return;
+    this.lookedAt = Date.now();
     if (Date.now() - this.screensAt > 1000) this.lookScreens();
     const windows = native.listWindows(this.ownPids, this.friendlyWindows);
     const mark = windows.map((w) => `${w.hwnd}:${w.left},${w.top},${w.right},${w.bottom}`).join('|');
@@ -103,7 +113,7 @@ class World {
     this.windows = windows;
     this.lookFullscreen(windows);
     this.lookExplorer(windows);
-    if (Date.now() >= this.nextScan && !this.scanning && this.screens.some((s) => !s.fullscreen)) this.scan();
+    if (Date.now() >= this.nextScan && !this.scanning && Date.now() - this.windowMovedAt > 250 && this.screens.some((s) => !s.fullscreen)) this.scan();
   }
 
   lookFullscreen(windows) {
@@ -127,14 +137,12 @@ class World {
     const front = native.GetForegroundWindow();
     const w = windows.find((x) => x.hwnd === front);
     const screen = w && w.cls === EXPLORER ? this.screenAt((w.left + w.right) / 2, (w.top + w.bottom) / 2) : null;
-    const m = screen && screen.work;
-    const fits = m && !screen.fullscreen && w.right - w.left > 420 * screen.scale && w.bottom - w.top > 260 * screen.scale
-      && w.right <= m.right + 12 && w.right > m.left + 200 && w.bottom <= m.bottom + 12 && w.bottom > m.top + 200;
+    const fits = screen && !screen.fullscreen && w.right - w.left > 420 * screen.scale && w.bottom - w.top > 260 * screen.scale;
     if (fits) {
       this.leftExplorerAt = 0;
       const fresh = !this.explorer || this.explorer.hwnd !== w.hwnd;
-      this.explorer = { hwnd: w.hwnd, rect: w, scale: screen.scale };
-      if (fresh) { for (const p of this.pets) { p.corner = false; } }
+      this.explorer = { hwnd: w.hwnd, rect: w, scale: screen.scale, work: screen.work, since: fresh ? Date.now() : this.explorer.since };
+      if (fresh) for (const p of this.pets) p.corner = false;
       for (const p of this.pets) if (p.mode === 'rest' || p.mode === 'walk') p.enterCorner(this);
       return;
     }
@@ -146,6 +154,9 @@ class World {
     this.leftExplorerAt = 0;
     for (const p of this.pets) p.leaveCorner(this);
   }
+
+  /** Есть ли снимок, на котором Проводник уже успел показать файлы и стоит там же, где сейчас. */
+  explorerSeen() { return Boolean(this.explorer) && this.scanAt > Math.max(this.explorer.since + 350, this.windowMovedAt); }
 
   refreshPets() {
     const room = this.screens.some((s) => !s.fullscreen);
@@ -160,6 +171,7 @@ class World {
     if (!this.worker) return;
     this.scanning = true;
     this.nextScan = Date.now() + SCAN_EVERY;
+    const began = Date.now();
     const shown = this.pets.filter((p) => p.visible);
     try {
       for (const p of shown) native.hideFromCapture(p.hwnd, true);
@@ -184,7 +196,9 @@ class World {
       this.scanning = false;
     }
     this.now = Date.now();
+    this.scanAt = began;
     this.refreshPets();
+    if (this.windowMovedAt >= began) { this.requestScan(350); return; } // пока снимали, окно уехало
     if (this.lostScreen) {
       this.lostScreen = false;
       for (const p of this.pets) if (p.visible && !this.screens.some((s) => inside(s.rect, p.pos.x, p.pos.y - 1))) p.relocate(this);

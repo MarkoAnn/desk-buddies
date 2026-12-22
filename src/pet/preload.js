@@ -3,7 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 const on = (ch) => (fn) => ipcRenderer.on(ch, (_e, data) => fn(data));
 contextBridge.exposeInMainWorld('pet', {
   frame: { WIDE: 1.9, TALL: 1.75, FOOT: 0.2 }, // то же самое, что FRAME в src/main/pet.js
-  onModel: on('model'), onState: on('state'), onSay: on('say'), onCursor: on('cursor'),
+  onModel: on('model'), onState: on('state'), onSay: on('say'), onCursor: on('cursor'), onShift: on('shift'), onGrab: on('grab'),
   ready: (d) => ipcRenderer.send('pet:ready', d),
   failed: (m) => ipcRenderer.send('pet:failed', m),
   hover: (v) => ipcRenderer.send('pet:hover', v),
