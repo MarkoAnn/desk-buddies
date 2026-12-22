@@ -68,6 +68,17 @@ class Store {
   }
 }
 
+/** Программа раньше называлась Sosediki. При первом запуске забираем оттуда настройки, код и свои модели. */
+function adopt(dir, old) {
+  if (fs.existsSync(path.join(dir, 'settings.json')) || !fs.existsSync(path.join(old, 'settings.json'))) return false;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    if (fs.existsSync(path.join(old, 'models'))) fs.cpSync(path.join(old, 'models'), path.join(dir, 'models'), { recursive: true });
+    fs.copyFileSync(path.join(old, 'settings.json'), path.join(dir, 'settings.json'));
+    return true;
+  } catch (e) { console.error('старые настройки не перенеслись:', e); return false; }
+}
+
 function sniff(b) {
   if (b.length > 20 && b.toString('latin1', 0, 4) === 'glTF') return 'glb';
   if (b.length > 8 && b.readUInt32BE(0) === 0x89504e47) return 'png';
@@ -82,4 +93,4 @@ function checkGlb(b) {
   if (!(json.meshes || []).length) throw new Error('В этом файле нет самой модели.');
 }
 
-module.exports = { Store, sniff };
+module.exports = { Store, adopt, sniff };

@@ -140,6 +140,8 @@ export class Ragdoll {
   /** @param actor из loadActor @param {THREE.Group} body группа вокруг всего персонажа: её наклоняет пружина */
   constructor(actor, body) {
     this.body = body;
+    body.rotation.set(0, 0, 0); // прошлый персонаж мог остаться наклонённым
+    body.position.set(0, 0, 0);
     const { links, ends } = actor.flat ? { links: [], ends: [] } : dissect(actor.inner);
     this.links = links;
     this.ends = ends;

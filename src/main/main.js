@@ -15,7 +15,7 @@ process.on('unhandledRejection', (e) => console.error('непредвиденн�
 const { World } = require('./world');
 const { Pet } = require('./pet');
 const { Link, cleanText } = require('./link');
-const { Store } = require('./store');
+const { Store, adopt } = require('./store');
 const { Updates } = require('./updates');
 const { createCode, normalizeCode } = require('./secret');
 const native = require('./native');
@@ -27,12 +27,20 @@ const brokers = arg('brokers');
 
 let delay = null; let store; let world; let updates; let link; let me; let friend; let tray; let settings;
 let away = false; let locked = false; let heardAt = 0;
+const toTell = []; const toRepeat = []; let tellAt = 0; // слова друга: ждут очереди и ждут человека
 let friendProfile = null; let servers = { up: 0, total: 0 }; let quitting = false;
 
 app.on('second-instance', () => openSettings());
 app.on('window-all-closed', () => { /* живём возле часов */ });
 
-app.whenReady().then(async () => {
+app.whenReady().then(startUp).catch((e) => {
+  console.error('не удалось запуститься:', e);
+  dialog.showErrorBox('Desk Buddies', `Программа не смогла запуститься. Попробуй установить её заново.\n\n${e.message}`);
+  app.exit(1);
+});
+
+async function startUp() {
+  const moved = !profile && adopt(app.getPath('userData'), path.join(app.getPath('appData'), 'Sosediki'));
   store = new Store(app.getPath('userData'));
   world = new World();
   world.catchMouse = store.data.catchMouse;
@@ -41,6 +49,7 @@ app.whenReady().then(async () => {
   updates = new Updates({ onChange: refreshTray, beforeInstall: goodbye });
 
   me = new Pet('me', world.mover);
+  me.onCrash = () => me.endDrag(world);
   me.name = store.data.name;
   me.wanted = true;
   world.pets.push(me);
@@ -59,6 +68,7 @@ app.whenReady().then(async () => {
 
   makeTray();
   applyAutostart();
+  if (moved) hint('Настройки перенесены', 'Старую программу Sosediki можно удалить в параметрах Windows: она больше не нужна.');
   for (const ev of ['display-metrics-changed', 'display-added', 'display-removed']) screen.on(ev, () => world.lookScreens());
   powerMonitor.on('suspend', () => { link.stop(); world.nap(true); });
   powerMonitor.on('resume', () => { if (!locked) world.nap(false); if (store.data.code) link.start(store.data.code, myProfile()); });
@@ -73,7 +83,7 @@ app.whenReady().then(async () => {
   if (debugFile && arg('script')) setTimeout(async () => { openSettings(); await new Promise((r) => setTimeout(r, 1500)); console.log('сценарий:', JSON.stringify(await settings.webContents.executeJavaScript(fs.readFileSync(arg('script'), 'utf8')))); }, 5000);
   if (debugFile && arg('nap')) setInterval(() => world.nap(!world.napping), Number(arg('nap')) * 1000);
   if (debugFile && process.argv.includes('--test-update')) testUpdate();
-});
+}
 
 app.on('before-quit', async (e) => {
   if (quitting) return;
@@ -106,6 +116,8 @@ function ownModel() {
 /** Если пять минут никто не трогает мышь и клавиатуру, персонаж засыпает, а у друга на экране это тоже видно. */
 function checkAway() {
   world.idle = debugFile && arg('idle') ? (Date.now() % 30000 > 15000 ? Number(arg('idle')) : 0) : powerMonitor.getSystemIdleTime();
+  if (!locked && world.idle < 5 && toRepeat.length) toTell.push(...toRepeat.splice(0));
+  tellNext();
   const now = locked || world.idle > 300;
   if (now === away) return;
   away = now;
@@ -117,11 +129,13 @@ function checkAway() {
 
 const EMOTES = { wave: ['wave', 'привет!', 3], heart: ['happy', '♥ ♥ ♥', 3.5], dance: ['dance', '♪ ♫', 8], say: ['wave', '', 3] };
 
+const sayTime = (text) => Math.min(14000, 4500 + text.length * 90);
+
 function perform(p, name, text) {
   const [act, words, sec] = EMOTES[name];
   p.greet(Date.now(), act, sec);
   const said = text || words;
-  p.tell(said, text ? Math.min(14000, 4500 + said.length * 90) : 2600);
+  p.tell(said, text ? sayTime(said) : 2600);
 }
 
 /** Мой персонаж делает это здесь и на экране у друга. */
@@ -131,11 +145,29 @@ function sendEmote(name, text = '') {
   link.sendEvent(name, text);
 }
 
+/** Слова друга показываем по одному. Если за компьютером никого, повторим, когда человек вернётся. */
+function tellNext() {
+  if (!toTell.length || locked || world.napping || Date.now() < tellAt) return;
+  const speaker = [friend, me].find((p) => p && p.visible && p.mode !== 'slip');
+  if (!speaker) return; // персонажи спрятаны: подождём
+  const m = toTell.shift();
+  if (world.idle > 60 && toRepeat.length < 10) toRepeat.push(m);
+  const words = speaker === friend ? m.text : `${m.from}: ${m.text}`; // друг уже ушёл, передаёт мой персонаж
+  perform(speaker, 'say', words);
+  tellAt = Date.now() + sayTime(words) + 300;
+  setTimeout(tellNext, tellAt - Date.now() + 20);
+}
+
 function onFriendEvent(name, text) {
-  if (!friend || !Object.hasOwn(EMOTES, name) || (name === 'say' && !text)) return;
+  if (!friend || !Object.hasOwn(EMOTES, name)) return;
+  if (name === 'say') {
+    if (text && toTell.length < 10) toTell.push({ text, from: friend.name });
+    tellNext();
+    return;
+  }
   if (Date.now() - heardAt < 400) return; // случайная очередь из десятков сообщений не должна мельтешить
   heardAt = Date.now();
-  perform(friend, name, name === 'say' ? text : '');
+  perform(friend, name, '');
   if (name === 'dance') me.greet(Date.now(), 'dance', 8);
 }
 
@@ -154,6 +186,7 @@ async function onFriend(p) {
   }
   if (!friend) {
     friend = new Pet('friend', world.mover);
+    friend.onCrash = () => friend.endDrag(world);
     friend.setUserSize(store.data.size);
     world.pets.push(friend);
   }
@@ -325,13 +358,15 @@ handle('ghost', (v) => {
   store.save({ ghost: Math.max(10, Math.min(100, Math.round(Number(v) || 30))) });
   world.ghost = store.data.ghost / 100;
 });
+const needNet = () => { if (!servers.up) throw new Error('Сейчас нет интернета, попробуй чуть позже.'); };
 handle('say', (text) => {
   const clean = cleanText(text);
   if (!clean) return;
   if (!friendProfile) throw new Error('Друга сейчас нет в сети, сообщение не дойдёт.');
+  needNet();
   sendEmote('say', clean);
 });
-handle('emote', (name) => { if (friendProfile && Object.hasOwn(EMOTES, name) && name !== 'say') sendEmote(name); });
+handle('emote', (name) => { needNet(); if (friendProfile && Object.hasOwn(EMOTES, name) && name !== 'say') sendEmote(name); });
 handle('toggle', ({ key, value }) => {
   if (key === 'autostart') { setAutostart(Boolean(value)); return; }
   if (key === 'shown') { showPets(Boolean(value)); return; }

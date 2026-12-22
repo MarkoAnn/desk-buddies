@@ -118,7 +118,7 @@ $('say-form').onsubmit = async (e) => {
   $('say').value = '';
   said('Отправлено: слова появятся над твоим персонажем.');
 };
-for (const b of document.querySelectorAll('[data-emote]')) b.onclick = async () => { await call('emote', b.dataset.emote); said('Отправлено.'); };
+for (const b of document.querySelectorAll('[data-emote]')) b.onclick = async () => { const r = await call('emote', b.dataset.emote); if (!r.error) said('Отправлено.'); };
 app.onFocus((id) => { if (id === 'say' && !$('talk').hidden) $('say').focus(); });
 
 app.onStatus(render);

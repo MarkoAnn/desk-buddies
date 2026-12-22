@@ -61,6 +61,10 @@ class Body {
   }
 
   async reload() {
+    // Новая страница не знает, что персонажа держали мышкой: отпускаем сами, иначе он прилипнет к курсору.
+    this.setHover(false);
+    this.probing = false;
+    if (this.onCrash) this.onCrash();
     this.loaded = this.win.loadFile(path.join(__dirname, '../pet/pet.html'));
     await this.loaded;
     this.sent = '';
@@ -95,7 +99,7 @@ class Body {
     const k = this.home ? screen.scale / this.home.scale : 1;
     this.home = screen;
     if (k === 1 && this.base === Math.round(this.userSize * screen.scale)) return;
-    this.size *= k;
+    if (this.mode !== 'hop' && this.mode !== 'walk') this.size *= k; // у прыжка рост уже посчитан для нового монитора
     this.base = Math.round(this.userSize * screen.scale);
     this.resize();
     this.sync();

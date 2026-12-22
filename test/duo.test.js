@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { cleanText, cleanProfile } = require('../src/main/link');
-const { Store } = require('../src/main/store');
+const { Store, adopt } = require('../src/main/store');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -59,4 +59,17 @@ test('насколько персонаж закрывает чужой текс
   const half = space.cover(g, 480, 720, 128, 160);
   assert.ok(half > 0.35 && half < 0.65, `половина: ${half}`);
   assert.equal(space.cover(g, -500, 720, 128, 160), 0);
+});
+
+test('настройки прежней программы переносятся один раз и не затирают новые', () => {
+  const old = fs.mkdtempSync(path.join(os.tmpdir(), 'db-'));
+  const dir = path.join(old, 'new');
+  assert.equal(adopt(dir, old), false);
+  new Store(old).save({ code: 'КОД' });
+  fs.writeFileSync(path.join(old, 'models', 'a.glb'), 'x');
+  assert.equal(adopt(dir, old), true);
+  assert.equal(new Store(dir).data.code, 'КОД');
+  assert.ok(fs.existsSync(path.join(dir, 'models', 'a.glb')));
+  assert.equal(adopt(dir, old), false);
+  fs.rmSync(old, { recursive: true, force: true });
 });
