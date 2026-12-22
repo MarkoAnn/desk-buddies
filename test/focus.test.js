@@ -1,0 +1,124 @@
+'use strict';
+// Персонаж живёт в окне, где человек работает, и спит, только когда человека нет.
+const test = require('node:test');
+const assert = require('node:assert');
+const space = require('../src/main/space');
+const { World } = require('../src/main/world');
+const { Pet } = require('../src/main/pet');
+
+const LEFT = { left: 0, top: 0, right: 1280, bottom: 720 };
+const RIGHT = { left: 1280, top: 0, right: 2560, bottom: 720 };
+
+function screen(rect, windows, busy = [], more = {}) {
+  const sw = 320; const sh = 180;
+  const lum = new Uint8Array(sw * sh).fill(240);
+  for (const b of busy) for (let y = b.top / 4; y < b.bottom / 4; y++) for (let x = (b.left - rect.left) / 4; x < (b.right - rect.left) / 4; x++) lum[y * sw + x] = (x + y) % 2 ? 0 : 255;
+  const grid = space.buildGrid({ lum, sw, sh, shrink: 4, origin: { x: rect.left, y: rect.top }, windows, work: rect, ...more });
+  return { rect, work: rect, scale: 1, grid, fullscreen: false };
+}
+
+/** Два монитора, на каждом по окну. Персонаж стоит на правом. */
+function scene({ focus = 1, busy = [], at = { x: 2000, y: 700 } } = {}) {
+  const windows = [{ hwnd: 1, left: 100, top: 100, right: 900, bottom: 600 }, { hwnd: 2, left: 1400, top: 60, right: 2500, bottom: 700 }];
+  const world = Object.assign(Object.create(World.prototype), {
+    pets: [], windows, screens: [screen(LEFT, windows, busy), screen(RIGHT, windows)], cursor: { x: 5, y: 5 }, now: 1e6,
+    front: focus, focus: focus ? { hwnd: focus, since: 0 } : null, scanAt: 1e6, nextScan: Infinity, explorer: null,
+  });
+  const went = [];
+  const pet = Object.assign(Object.create(Pet.prototype), {
+    who: 'me', userSize: 160, ratio: 0.8, size: 160, pos: at, home: world.screenAt(at.x, at.y - 1), mode: 'rest', act: 'idle', alpha: 1,
+    places: new Map(), keep: 0, seek: false, seekFor: 0, seekAt: 0, loudUntil: 0, under: world.windowAt(at.x, at.y - 80),
+    go(w, spot) { went.push(spot); },
+  });
+  Object.defineProperty(pet, 'visible', { value: true });
+  Object.defineProperty(pet, 'width', { value: 128 });
+  world.pets.push(pet);
+  return { world, pet, went };
+}
+const within = (s, w) => s.x > w.left && s.x < w.right && s.y > w.top && s.y <= w.bottom;
+
+test('идёт с другого монитора в окно, где работает человек', () => {
+  const { world, pet, went } = scene();
+  assert.ok(pet.seekFocus(world));
+  assert.equal(went[0].hwnd, 1);
+  assert.ok(within(went[0], world.windows[0]));
+});
+
+test('уже в рабочем окне: никуда не идёт, а для разнообразия пересаживается внутри него', () => {
+  const { world, pet, went } = scene({ at: { x: 300, y: 600 } });
+  assert.ok(!pet.seekFocus(world));
+  for (let i = 0; i < 20; i++) pet.stroll(world);
+  assert.equal(went.length, 20);
+  for (const s of went) { assert.equal(s.hwnd, 1); assert.ok(!space.overlaps(s.x, s.y, 128, 160, pet.box(), 4), 'место другое'); }
+});
+
+test('посадили мышкой: ждёт, пока человек не перейдёт в другое окно', () => {
+  const { world, pet, went } = scene();
+  pet.keep = 1;
+  assert.ok(!pet.seekFocus(world));
+  pet.stroll(world);
+  assert.equal(went.length, 0);
+  world.focus = { hwnd: 2, since: 0 };
+  pet.seekFocus(world);
+  world.focus = { hwnd: 1, since: 0 };
+  assert.ok(pet.seekFocus(world));
+});
+
+test('в рабочем окне нет места: садится рядом на том же мониторе и не дёргается каждую секунду', () => {
+  const { world, pet, went } = scene({ busy: [{ left: 100, top: 100, right: 900, bottom: 600 }] });
+  assert.ok(pet.seekFocus(world));
+  assert.ok(went[0].x < 1280 && !went[0].crowded);
+  pet.home = world.screens[0];
+  pet.under = 0;
+  world.now += 1000;
+  assert.ok(!pet.seekFocus(world));
+  world.now += 6000;
+  assert.ok(!pet.seekFocus(world), 'уже на нужном мониторе');
+});
+
+test('окна листают: ждёт свежего снимка; в Проводник и во сне не вмешивается', () => {
+  const { world, pet } = scene();
+  world.focus.since = world.scanAt - 100;
+  assert.ok(!pet.seekFocus(world));
+  assert.ok(world.nextScan < Infinity);
+  world.focus.since = 0;
+  assert.ok(!pet.seekFocus(Object.assign(Object.create(world), { explorer: {} })));
+  pet.snooze = true;
+  assert.ok(!pet.seekFocus(world));
+});
+
+test('рабочее окно: меню и мелкие окошки не считаются, закрытое забывается', () => {
+  const { world } = scene({ focus: 2 });
+  world.windows.push({ hwnd: 3, left: 200, top: 200, right: 420, bottom: 330 });
+  world.front = 3; world.lookFocus();
+  assert.equal(world.focus.hwnd, 2);
+  world.front = 999; world.lookFocus();
+  assert.equal(world.focus.hwnd, 2);
+  world.front = 1; world.lookFocus();
+  assert.equal(world.focus.hwnd, 1);
+  assert.equal(world.activeScreen(), world.screens[0]);
+  world.windows.shift(); world.front = 0; world.lookFocus();
+  assert.equal(world.focus, null);
+});
+
+test('сам по себе не спит, только когда человека нет', () => {
+  const { world, pet } = scene({ at: { x: 300, y: 600 } });
+  const acts = new Set();
+  Object.assign(pet, { moveAfter: Infinity, rest(now, act) { acts.add(act); } });
+  for (let i = 0; i < 3000; i++) pet.next(world);
+  assert.ok(!acts.has('sleep'));
+  assert.ok(acts.has('sit') && acts.has('happy') && acts.has('idle'));
+  pet.snooze = true; acts.clear(); pet.next(world);
+  assert.deepEqual([...acts], ['sleep']);
+});
+
+test('там, где недавно бежал текст, не садится, а через пару минут уже можно', () => {
+  const windows = [{ hwnd: 1, left: 0, top: 0, right: 1280, bottom: 720 }];
+  const text = [{ left: 0, top: 320, right: 640, bottom: 720 }];
+  const before = screen(LEFT, windows, text).grid;
+  const pickAll = (grid) => Array.from({ length: 40 }, () => space.chooseSpot(grid, { sizes: [160], ratio: 0.8, from: { x: 200, y: 720 } }).x);
+  assert.ok(pickAll(screen(LEFT, windows, [], { before, age: 3000 }).grid).every((x) => x > 640));
+  assert.ok(pickAll(screen(LEFT, windows, [], { before, age: 240000 }).grid).some((x) => x < 640));
+  const other = screen(LEFT, [{ ...windows[0], hwnd: 7 }], [], { before, age: 0 }).grid;
+  assert.equal(other.heat.reduce((a, b) => a + b, 0), 0, 'другое окно: память не про него');
+});

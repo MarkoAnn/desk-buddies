@@ -11,6 +11,7 @@ const SHRINK = 4;
 const SCAN_EVERY = 2500;
 const SCAN_CALM = 6000; // на экране ничего не меняется
 const SCAN_IDLE = 12000; // за компьютером никого нет
+const SETTLE = 450; // столько ждём после переключения: вдруг окна просто листают
 const EXPLORER = 'CabinetWClass';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const inside = (r, x, y) => x >= r.left && x < r.right && y >= r.top && y < r.bottom;
@@ -36,6 +37,7 @@ class World {
     this.mover = new Mover();
     this.ghost = 0.3; // видимость персонажа над текстом
     this.front = 0; // окно на переднем плане
+    this.focus = null; // { hwnd, since }: окно, в котором человек работает
     this.idle = 0; // сколько секунд никто не трогает мышь и клавиатуру
     this.calm = 0; // сколько снимков подряд ничего не менялось
     this.napping = false; // компьютер заблокирован или спит
@@ -97,7 +99,7 @@ class World {
     const key = JSON.stringify(fresh);
     if (key === this.screensKey) return;
     this.screensKey = key;
-    this.screens = fresh.map((m) => ({ ...m, grid: null, fullscreen: false, fullSince: 0 }));
+    this.screens = fresh.map((m) => ({ ...m, grid: null, gridAt: 0, fullscreen: false, fullSince: 0 }));
     for (const p of this.pets) if (p.visible) p.settleOn(this.screenAt(p.pos.x, p.pos.y - 1));
     this.lostScreen = true; // после снимка проверим, не остался ли кто-то на отключённом мониторе
     this.requestScan(200);
@@ -154,6 +156,7 @@ class World {
     this.calm = 0;
     this.windows = native.listWindows(this.ownPids, this.friendlyWindows);
     this.front = native.GetForegroundWindow();
+    this.lookFocus();
     for (const p of this.pets) p.glance(this);
     this.wake();
   }
@@ -170,11 +173,34 @@ class World {
     if (mark !== this.mark) { this.mark = mark; this.calm = 0; this.requestScan(350); }
     this.windows = windows;
     this.front = native.GetForegroundWindow();
+    this.lookFocus();
     for (const p of this.pets) p.glance(this);
     this.lookFullscreen(windows);
     this.lookExplorer(windows);
     if (!this.explorer) this.duo.tick(this);
     if (Date.now() >= this.nextScan && !this.scanning && Date.now() - this.windowMovedAt > 250 && this.screens.some((s) => !s.fullscreen)) this.scan();
+  }
+
+  /** В каком окне человек сейчас работает. Меню, мелкие окошки и щелчок по панели задач его не меняют. */
+  lookFocus() {
+    const w = this.windows.find((v) => v.hwnd === this.front);
+    if (w && (!this.focus || this.focus.hwnd !== w.hwnd)) {
+      const { scale } = this.screenAt((w.left + w.right) / 2, (w.top + w.bottom) / 2);
+      if (w.right - w.left > 360 * scale && w.bottom - w.top > 240 * scale) {
+        this.focus = { hwnd: w.hwnd, since: Date.now() };
+        this.requestScan(SETTLE + 20);
+      }
+    }
+    if (this.focus && !this.windows.some((v) => v.hwnd === this.focus.hwnd)) this.focus = null; // закрыли или свернули
+  }
+
+  /** Есть ли снимок, на котором рабочее окно уже показалось. */
+  focusSeen() { return !this.focus || this.scanAt > this.focus.since + SETTLE; }
+
+  /** Монитор, на котором человек сейчас работает. */
+  activeScreen() {
+    const w = this.focus && this.windows.find((v) => v.hwnd === this.focus.hwnd);
+    return w ? this.screenAt((w.left + w.right) / 2, (w.top + w.bottom) / 2) : this.screenAt(this.cursor.x, this.cursor.y);
   }
 
   lookFullscreen(windows) {
@@ -253,7 +279,8 @@ class World {
         same = false;
         s.seen = res.lum;
         s.seenMark = mark;
-        s.grid = space.buildGrid({ lum: res.lum, sw, sh, shrink: SHRINK, origin: { x: m.left, y: m.top }, windows, work: s.work });
+        s.grid = space.buildGrid({ lum: res.lum, sw, sh, shrink: SHRINK, origin: { x: m.left, y: m.top }, windows, work: s.work, before: s.grid, age: Date.now() - s.gridAt });
+        s.gridAt = Date.now();
       }
       this.scans++;
       this.calm = same ? this.calm + 1 : 0;

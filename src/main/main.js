@@ -113,12 +113,14 @@ function ownModel() {
   return m ? [m.bytes, m.type] : builtin(store.data.model);
 }
 
-/** Если пять минут никто не трогает мышь и клавиатуру, персонаж засыпает, а у друга на экране это тоже видно. */
+const AWAY = 600; // секунд
+
+/** Если десять минут никто не трогает мышь и клавиатуру, персонаж засыпает, а у друга на экране это тоже видно. */
 function checkAway() {
   world.idle = debugFile && arg('idle') ? (Date.now() % 30000 > 15000 ? Number(arg('idle')) : 0) : powerMonitor.getSystemIdleTime();
   if (!locked && world.idle < 5 && toRepeat.length) toTell.push(...toRepeat.splice(0));
   tellNext();
-  const now = locked || world.idle > 300;
+  const now = locked || world.idle >= AWAY;
   if (now === away) return;
   away = now;
   me.doze(away);
@@ -240,7 +242,7 @@ onPet('pet:menu', (p) => {
       { label: 'Написать…', click: () => openSettings('say') },
       { type: 'separator' },
     ] : []),
-    { label: p === me ? 'Пересесть в другое место' : 'Пусть пересядет', click: () => p.relocate(world, true) },
+    { label: p === me ? 'Пересесть в другое место' : 'Пусть пересядет', click: () => p.stroll(world, true) },
     { label: 'Настройки', click: () => openSettings() },
     { label: 'Спрятать персонажей', click: () => showPets(false) },
   ]).popup();
@@ -425,7 +427,7 @@ function writeDebug() {
     at: Date.now(), scans: world.scans, scanMs: world.scanMs, appears: world.appears || 0, paused: world.paused, menu: trayMenu().items.map((i) => (i.type === 'separator' ? '-' : `${i.type === 'checkbox' ? (i.checked ? '[x] ' : '[ ] ') : ''}${i.label}`)),
     screens: world.screens.map((s) => ({ rect: s.rect, work: s.work, scale: s.scale, fullscreen: s.fullscreen, scanned: Boolean(s.grid) })), explorer: world.explorer, servers,
     friend: friendProfile,
-stall: [delay.percentile(99) / 1e6, delay.max / 1e6], load: app.getAppMetrics().map((m) => [m.type, m.cpu.cumulativeCPUUsage, m.memory.workingSetSize, m.pid]), idle: world.idle, away, calm: world.calm, napping: world.napping, ghost: world.ghost, mover: world.mover.alive, pets: world.pets.map((p) => ({ who: p.who, mode: p.mode, act: p.act, alpha: p.alpha, snooze: p.snooze, dir: p.dir, share: p.share, doubt: p.doubt, stride: p.stride, pos: p.pos, size: p.size, base: p.base, corner: p.corner, crowded: p.crowded, caps: p.caps, wears: p.wears, hwnd: p.hwnd, visible: p.win.isVisible(), rect: native.frame(p.hwnd) })),
+stall: [delay.percentile(99) / 1e6, delay.max / 1e6], load: app.getAppMetrics().map((m) => [m.type, m.cpu.cumulativeCPUUsage, m.memory.workingSetSize, m.pid]), idle: world.idle, away, front: world.front, focus: world.focus, calm: world.calm, napping: world.napping, ghost: world.ghost, mover: world.mover.alive, pets: world.pets.map((p) => ({ who: p.who, mode: p.mode, act: p.act, alpha: p.alpha, snooze: p.snooze, dir: p.dir, share: p.share, under: p.under, keep: p.keep, seek: p.seek, doubt: p.doubt, stride: p.stride, pos: p.pos, size: p.size, base: p.base, corner: p.corner, crowded: p.crowded, caps: p.caps, wears: p.wears, hwnd: p.hwnd, visible: p.win.isVisible(), rect: native.frame(p.hwnd) })),
   };
   fs.writeFile(`${debugFile}.tmp`, JSON.stringify(data), () => fs.rename(`${debugFile}.tmp`, debugFile, () => {}));
 }

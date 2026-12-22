@@ -28,9 +28,10 @@ function sum(int, cols, c0, r0, c1, r1) {
 /**
  * @param {{lum:Uint8Array, sw:number, sh:number, shrink:number, origin:{x:number,y:number},
  *          windows:{hwnd:number,left:number,top:number,right:number,bottom:number}[],
- *          work:{left:number,top:number,right:number,bottom:number}}} input
+ *          work:{left:number,top:number,right:number,bottom:number},
+ *          before?:object, age?:number}} input before: прошлая карта этого же экрана, age: сколько мс ей было
  */
-function buildGrid({ lum, sw, sh, shrink, origin, windows, work }) {
+function buildGrid({ lum, sw, sh, shrink, origin, windows, work, before = null, age = 0 }) {
   const cols = Math.floor(sw / CELL);
   const rows = Math.floor(sh / CELL);
   const px = CELL * shrink;
@@ -94,13 +95,38 @@ function buildGrid({ lum, sw, sh, shrink, origin, windows, work }) {
     }
   }
 
+  const heat = heatOf({ cols, rows, zone, busy, windows }, before, age);
+
   return {
-    cols, rows, px, origin, zone, busy, windows, work, lum, sw, sh, shrink,
+    cols, rows, px, origin, zone, busy, windows, work, lum, sw, sh, shrink, heat,
+    iHeat: integral(heat, cols, rows),
     iBusy: integral(busy, cols, rows),
     iRight: integral(edgeRight, cols, rows),
     iDown: integral(edgeDown, cols, rows),
   };
 }
+
+const COOL = 30000; // за столько мс память о занятости слабеет вдвое
+
+/**
+ * Где недавно что-то было: 100 занято сейчас, 0 давно пусто. Если в окне бежит текст, пустое место там ненадолго,
+ * и персонажу лучше сесть туда, где спокойно. Память живёт, только пока в клетке то же самое окно.
+ */
+function heatOf(g, before, age) {
+  const { cols, rows, zone, busy, windows } = g;
+  const heat = new Uint8Array(cols * rows);
+  const old = before && before.heat && before.cols === cols && before.rows === rows ? before : null;
+  const keep = 0.5 ** (Math.max(0, age) / COOL);
+  const id = (list, z) => (z >= 0 ? list[z].hwnd : z);
+  for (let i = 0; i < heat.length; i++) {
+    if (busy[i]) heat[i] = 100;
+    else if (old && old.heat[i] && id(windows, zone[i]) === id(old.windows, old.zone[i])) heat[i] = old.heat[i] * keep;
+  }
+  return heat;
+}
+
+/** Насколько беспокойно под местом s: 0 давно пусто, 1 только что было занято. */
+const heatAt = (g, s) => sum(g.iHeat, g.cols, s.c, s.r - s.ch + 1, s.c + s.cw, s.r + 1) / (100 * s.cw * s.ch);
 
 /** Свободен ли прямоугольник клеток и лежит ли он целиком в одном окне. slack: доля занятых клеток, которую прощаем. */
 function clear(g, c0, r0, c1, r1, slack = 0) {
@@ -178,7 +204,7 @@ function overlaps(x, y, w, h, o, pad = 0) {
 }
 
 function scoreSpot(g, s, ctx, rnd) {
-  let score = rnd() * 14;
+  let score = rnd() * 14 - 50 * heatAt(g, s);
   if (s.edge) score += 16;
   const pad = Math.max(2, s.cw >> 1);
   const c0 = Math.max(0, s.c - pad);
@@ -204,6 +230,7 @@ function scoreSpot(g, s, ctx, rnd) {
  * only: искать только внутри этого окна. Тогда, если места нет, вернёт null. prefer: к какой точке тянуться.
  */
 function chooseSpot(g, { sizes, ratio, taken = [], from, cursor, friend, prefer, only = 0, rnd = Math.random }) {
+  let shaky = null; // место есть, но там недавно что-то было: вдруг поменьше ростом найдётся спокойнее
   for (const h of sizes) {
     const w = h * ratio;
     let best = null;
@@ -214,8 +241,12 @@ function chooseSpot(g, { sizes, ratio, taken = [], from, cursor, friend, prefer,
       const score = scoreSpot(g, s, { from, cursor, friend, prefer }, rnd);
       if (score > bestScore) { bestScore = score; best = s; }
     }
-    if (best) return { x: best.x, y: best.y, size: h, edge: best.edge, hwnd: hwndOf(g, best.zone), crowded: false, score: bestScore };
+    if (!best) continue;
+    const spot = { x: best.x, y: best.y, size: h, edge: best.edge, hwnd: hwndOf(g, best.zone), crowded: false, score: bestScore };
+    if (heatAt(g, best) < 0.35) return spot;
+    if (!shaky) shaky = spot;
   }
+  if (shaky) return shaky;
   if (only) return null;
   const h = sizes[sizes.length - 1];
   const w = h * ratio;
