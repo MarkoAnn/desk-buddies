@@ -27,7 +27,7 @@ function scene({ focus = 1, busy = [], at = { x: 2000, y: 700 } } = {}) {
   const went = [];
   const pet = Object.assign(Object.create(Pet.prototype), {
     who: 'me', userSize: 160, ratio: 0.8, size: 160, pos: at, home: world.screenAt(at.x, at.y - 1), mode: 'rest', act: 'idle', alpha: 1,
-    places: new Map(), keep: 0, seek: false, seekFor: 0, seekAt: 0, loudUntil: 0, under: world.windowAt(at.x, at.y - 80),
+    places: new Map(), recent: [], seated: { at: 0, focus: 1 }, keep: 0, seek: false, seekFor: 0, seekAt: 0, loudUntil: 0, under: world.windowAt(at.x, at.y - 80),
     go(w, spot) { went.push(spot); },
   });
   Object.defineProperty(pet, 'visible', { value: true });
@@ -121,4 +121,39 @@ test('там, где недавно бежал текст, не садится, 
   assert.ok(pickAll(screen(LEFT, windows, [], { before, age: 240000 }).grid).some((x) => x < 640));
   const other = screen(LEFT, [{ ...windows[0], hwnd: 7 }], [], { before, age: 0 }).grid;
   assert.equal(other.heat.reduce((a, b) => a + b, 0), 0, 'другое окно: память не про него');
+});
+
+test('в просторном окне каждый раз садится в другое место, а не на одно и то же', () => {
+  const windows = [{ hwnd: 1, left: 0, top: 0, right: 1280, bottom: 720 }];
+  const { grid } = screen(LEFT, windows);
+  let recent = [];
+  let close = 0;
+  const xs = [];
+  for (let i = 0; i < 60; i++) {
+    const s = space.chooseSpot(grid, { sizes: [100, 80], ratio: 0.8, avoid: recent, only: 1 });
+    if (recent.length && Math.hypot(s.x - recent[0].x, s.y - recent[0].y) < 200) close++;
+    recent = [{ x: s.x, y: s.y }, ...recent].slice(0, 6);
+    xs.push(s.x);
+  }
+  assert.ok(close <= 3, `рядом с прошлым местом: ${close} из 60`);
+  assert.ok(new Set(xs.map((x) => Math.floor(x / 256))).size >= 5, 'бывает во всех частях окна');
+});
+
+test('места мало: остаётся на том же, а не пропадает', () => {
+  const windows = [{ hwnd: 1, left: 0, top: 0, right: 200, bottom: 200 }];
+  const s = space.chooseSpot(screen(LEFT, windows).grid, { sizes: [160], ratio: 0.8, only: 1, avoid: [{ x: 100, y: 200 }] });
+  assert.equal(s.hwnd, 1);
+});
+
+test('переключили окно, а под ногами и там свободно: чаще пересаживается, но не чаще раза в 10 секунд', () => {
+  let moved = 0;
+  for (let i = 0; i < 200; i++) {
+    const { world, pet, went } = scene({ at: { x: 300, y: 600 } });
+    pet.seated = { at: world.now - 20000, focus: 2 };
+    if (pet.seekFocus(world)) { moved++; assert.equal(went[0].hwnd, 1); assert.ok(Math.hypot(went[0].x - 300, went[0].y - 600) >= 240); }
+    assert.ok(!pet.seekFocus(world), 'на одно переключение решаем один раз');
+    pet.seated = { at: world.now - 3000, focus: 2 };
+    assert.ok(!pet.seekFocus(world), 'только что сел');
+  }
+  assert.ok(moved > 120 && moved < 195, `пересел ${moved} из 200`);
 });

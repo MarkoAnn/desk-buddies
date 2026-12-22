@@ -203,8 +203,18 @@ function overlaps(x, y, w, h, o, pad = 0) {
   return Math.abs(x - o.x) < (w + o.w) / 2 + pad && y - h < o.y + pad && y > o.y - o.h - pad;
 }
 
+/**
+ * Насколько место «то же самое», что и недавние: 1 ровно там, где сидел только что, 0 далеко от всех.
+ * avoid: недавние места, последнее первым. Чем давнее сидел, тем меньше это мешает.
+ */
+function stale(x, y, avoid, reach) {
+  let worst = 0;
+  avoid.forEach((a, i) => { worst = Math.max(worst, 0.78 ** i * (1 - Math.hypot(x - a.x, y - a.y) / reach)); });
+  return worst;
+}
+
 function scoreSpot(g, s, ctx, rnd) {
-  let score = rnd() * 14 - 50 * heatAt(g, s);
+  let score = rnd() * 14 - 50 * heatAt(g, s) - 55 * stale(s.x, s.y, ctx.avoid, ctx.reach);
   if (s.edge) score += 16;
   const pad = Math.max(2, s.cw >> 1);
   const c0 = Math.max(0, s.c - pad);
@@ -227,10 +237,13 @@ function scoreSpot(g, s, ctx, rnd) {
 /**
  * Лучшее место. sizes: варианты роста от большего к меньшему, ratio: ширина / рост.
  * Всегда что-то возвращает: если пусто нигде нет, берёт наименее занятый участок у нижнего края.
+ * avoid: где сидел недавно. Если есть куда, сядет в другое место, пусть даже став чуть меньше.
  * only: искать только внутри этого окна. Тогда, если места нет, вернёт null. prefer: к какой точке тянуться.
  */
-function chooseSpot(g, { sizes, ratio, taken = [], from, cursor, friend, prefer, only = 0, rnd = Math.random }) {
-  let shaky = null; // место есть, но там недавно что-то было: вдруг поменьше ростом найдётся спокойнее
+function chooseSpot(g, { sizes, ratio, taken = [], from, cursor, friend, prefer, only = 0, avoid = [], rnd = Math.random }) {
+  const reach = sizes[0] * 3.5;
+  let backup = null; // место есть, но беспокойное или приевшееся: вдруг поменьше ростом найдётся получше
+  let backupRank = -Infinity;
   for (const h of sizes) {
     const w = h * ratio;
     let best = null;
@@ -238,15 +251,16 @@ function chooseSpot(g, { sizes, ratio, taken = [], from, cursor, friend, prefer,
     for (const s of findSpots(g, w, h)) {
       if (only && hwndOf(g, s.zone) !== only) continue;
       if (taken.some((t) => overlaps(s.x, s.y, w, h, t, 6))) continue;
-      const score = scoreSpot(g, s, { from, cursor, friend, prefer }, rnd);
+      const score = scoreSpot(g, s, { from, cursor, friend, prefer, avoid, reach }, rnd);
       if (score > bestScore) { bestScore = score; best = s; }
     }
     if (!best) continue;
     const spot = { x: best.x, y: best.y, size: h, edge: best.edge, hwnd: hwndOf(g, best.zone), crowded: false, score: bestScore };
-    if (heatAt(g, best) < 0.35) return spot;
-    if (!shaky) shaky = spot;
+    if (heatAt(g, best) < 0.35 && stale(best.x, best.y, avoid, reach) < 0.35) return spot;
+    const rank = bestScore + 60 * (h / sizes[0]);
+    if (rank > backupRank) { backupRank = rank; backup = spot; }
   }
-  if (shaky) return shaky;
+  if (backup) return backup;
   if (only) return null;
   const h = sizes[sizes.length - 1];
   const w = h * ratio;

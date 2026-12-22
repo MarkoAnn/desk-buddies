@@ -7,6 +7,7 @@ const { clock, stay, walk, hop, endOf } = require('./path');
 const { plan, throwSpeed } = require('./flight');
 
 const STEPS = [1, 0.8, 0.63, 0.5];
+const REST = 10000; // мс: столько хотя бы посидит, прежде чем пересесть просто для разнообразия
 const NEAR = 3.2; // прыгаем не дальше стольких своих ростов, а дальше уходим и появляемся там
 
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -26,7 +27,9 @@ class Pet extends Body {
     this.wanted = false; // должен ли вообще быть на экране
     this.setStride(0);
     this.caps = [];
-    this.places = new Map(); // любимые места в окнах, чтобы возвращаться на них
+    this.places = new Map(); // где в каких окнах точно было свободно
+    this.recent = []; // где сидел в последнее время, последнее первым: чтобы не сидеть всё время на одном и том же
+    this.seated = { at: 0, focus: 0 }; // когда сел и в каком окне тогда работал человек
     this.share = 0;
     this.tug = 0;
     this.snooze = false; // человек отошёл
@@ -161,7 +164,7 @@ class Pet extends Body {
     const other = this.other(world);
     const taken = other ? [other.box()] : [];
     if (fresh) taken.push(this.box());
-    return { sizes: this.sizes(screen.scale), ratio: this.ratio, from, cursor: world.cursor, taken, friend: other && !other.corner ? other.box() : null };
+    return { sizes: this.sizes(screen.scale), ratio: this.ratio, from, cursor: world.cursor, taken, avoid: [this.pos, ...this.recent], friend: other && !other.corner ? other.box() : null };
   }
 
   /**
@@ -173,12 +176,22 @@ class Pet extends Body {
     const { now } = world;
     if (f && this.keep && this.keep !== f.hwnd) this.keep = 0;
     if (!f || world.explorer || this.keep || this.snooze || this.leaving || now < this.loudUntil || ['wave', 'dance'].includes(this.act)) return false;
-    if (!this.seek && this.under === f.hwnd) return false;
     if (!world.focusSeen()) { world.requestScan(200); return false; }
+    if (!this.seek && this.under === f.hwnd) {
+      // Окно сменилось, а мы случайно и в нём стоим на свободном. Обычно всё равно пересаживаемся, чтобы не торчать
+      // на одном месте, но не чаще раза в REST: если окна переключают часто, беготня мешала бы.
+      if (this.seated.focus === f.hwnd || now - this.seated.at < REST) return false;
+      this.seated.focus = f.hwnd;
+      if (Math.random() > 0.8) return false;
+      const other = this.spotIn(world, f.hwnd, null, true);
+      if (!other || Math.hypot(other.x - this.pos.x, other.y - this.pos.y) < this.size * 1.5) return false; // выбирать не из чего
+      this.go(world, other, () => this.settle(other, world));
+      return true;
+    }
     if (this.seekFor === f.hwnd && now < this.seekAt) return false;
     this.seekFor = f.hwnd;
     this.seekAt = now + 5000; // места там нет: попробуем позже, вдруг освободится
-    let spot = this.recall(world) || this.spotIn(world, f.hwnd, this.pos);
+    let spot = this.spotIn(world, f.hwnd, this.pos);
     if (!spot && (this.seek || this.home !== world.activeScreen())) {
       const near = this.findSpot(world, this.pos);
       if (near && !near.crowded && near.screen === world.activeScreen()) spot = near;
@@ -188,22 +201,7 @@ class Pet extends Body {
     return true;
   }
 
-  /** Прошлое место в том окне, где человек работает: переключились туда и обратно, а персонаж сидит, где сидел. */
-  recall(world) {
-    const front = world.windows.find((w) => world.focus && w.hwnd === world.focus.hwnd);
-    const p = front && this.places.get(front.hwnd);
-    if (!p) return null;
-    const x = (p.right ? front.right : front.left) + p.dx;
-    const y = (p.low ? front.bottom : front.top) + p.dy;
-    const screen = world.screenAt(x, y - 1);
-    const g = screen.grid;
-    const w = p.size * this.ratio;
-    const other = this.other(world);
-    if (!g || screen.fullscreen || space.hwndAt(g, x, y - p.size / 2) !== front.hwnd || !space.stillFree(g, x, y, w, p.size)) return null;
-    if (other && space.overlaps(x, y, w, p.size, other.box(), 4)) return null;
-    return { x, y, size: p.size, hwnd: front.hwnd, crowded: false, screen };
-  }
-
+  /** Запоминаем, что в этом окне здесь было свободно: вернувшись, не придётся зря бледнеть, см. glance(). */
   remember(world) {
     const a = this.attach;
     const w = a && !this.corner && world.windows.find((v) => v.hwnd === a.hwnd);
@@ -215,6 +213,8 @@ class Pet extends Body {
 
   settle(spot, world) {
     this.seek = false;
+    this.recent = [{ ...this.pos }, ...this.recent].slice(0, 6);
+    this.seated = { at: world.now, focus: world.focus ? world.focus.hwnd : 0 };
     this.badSince = 0;
     this.doubt = 0;
     this.crowded = Boolean(spot.crowded);
@@ -233,7 +233,7 @@ class Pet extends Body {
   relocate(world) {
     if (this.mode === 'drag' || this.mode === 'fly' || !this.visible) return;
     this.keep = 0;
-    const spot = this.recall(world) || this.findSpot(world, this.pos);
+    const spot = this.findSpot(world, this.pos);
     if (spot) this.go(world, spot, () => this.settle(spot, world));
   }
 
@@ -604,7 +604,7 @@ class Pet extends Body {
     if (this.corner) { this.checkSeat(world, g); return; }
     if (this.crowded) {
       if (!world.focusSeen()) { world.requestScan(170); return; }
-      const spot = this.recall(world) || this.findSpot(world, this.pos);
+      const spot = this.findSpot(world, this.pos);
       if (spot && !spot.crowded) this.go(world, spot, () => this.settle(spot, world)); else this.doubt = 0;
       return;
     }
@@ -650,7 +650,7 @@ class Pet extends Body {
     let best = null;
     for (const s of world.openScreens()) {
       const spot = space.chooseSpot(s.grid, {
-        sizes: [...new Set([half, Math.max(64 * scale, half * 0.8)])], ratio: this.ratio, only: hwnd, prefer: low, cursor: world.cursor, taken: other ? [other.box()] : [],
+        sizes: [...new Set([half, Math.max(64 * scale, half * 0.8)])], ratio: this.ratio, only: hwnd, prefer: low, cursor: world.cursor, avoid: this.recent.slice(0, 3), taken: other ? [other.box()] : [],
       });
       if (spot && (!best || spot.score > best.score)) best = spot;
     }
@@ -683,7 +683,7 @@ class Pet extends Body {
     if (!seat) return;
     this.corner = true;
     this.badSince = 0;
-    this.go(world, seat, () => { this.crowded = Boolean(seat.crowded); this.doubt = 0; this.hold(world, seat.hwnd); });
+    this.go(world, seat, () => { this.recent = [{ ...this.pos }, ...this.recent].slice(0, 6); this.crowded = Boolean(seat.crowded); this.doubt = 0; this.hold(world, seat.hwnd); });
   }
 
   /** Свежий снимок: место в Проводнике ещё свободно? */
