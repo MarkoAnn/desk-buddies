@@ -122,20 +122,31 @@ test('там, где недавно бежал текст, не садится, 
   assert.equal(other.heat.reduce((a, b) => a + b, 0), 0, 'другое окно: память не про него');
 });
 
-test('в просторном окне каждый раз садится в другое место, а не на одно и то же', () => {
+test('в просторном окне держится боков, а не середины, и меняет места', () => {
   const windows = [{ hwnd: 1, left: 0, top: 0, right: 1280, bottom: 720 }];
   const { grid } = screen(LEFT, windows);
   let recent = [];
-  let close = 0;
   const xs = [];
-  for (let i = 0; i < 60; i++) {
+  let same = 0;
+  for (let i = 0; i < 200; i++) {
     const s = space.chooseSpot(grid, { sizes: [100, 80], ratio: 0.8, avoid: recent, only: 1 });
-    if (recent.length && Math.hypot(s.x - recent[0].x, s.y - recent[0].y) < 200) close++;
+    if (recent.length && Math.abs(s.x - recent[0].x) < 60) same++;
     recent = [{ x: s.x, y: s.y }, ...recent].slice(0, 6);
     xs.push(s.x);
   }
-  assert.ok(close <= 3, `рядом с прошлым местом: ${close} из 60`);
-  assert.ok(new Set(xs.map((x) => Math.floor(x / 256))).size >= 5, 'бывает во всех частях окна');
+  const mid = xs.filter((x) => Math.abs(x - 640) < 200).length;
+  assert.ok(mid <= 3, `в средней трети окна: ${mid} из 200`);
+  assert.ok(xs.some((x) => x < 320) && xs.some((x) => x > 960), 'бывает с обеих сторон');
+  assert.ok(same < 50, `почти там же, где только что: ${same} из 200`);
+});
+
+test('место есть и посередине, и сбоку поменьше: сядет сбоку', () => {
+  const windows = [{ hwnd: 1, left: 0, top: 0, right: 1280, bottom: 720 }];
+  const { grid } = screen(LEFT, windows, [{ left: 0, top: 0, right: 480, bottom: 720 }, { left: 800, top: 0, right: 1280, bottom: 600 }]);
+  for (let i = 0; i < 20; i++) {
+    const s = space.chooseSpot(grid, { sizes: [160, 100], ratio: 0.8, only: 1 });
+    assert.ok(s.x > 800 && s.size === 100, `${s.x}, рост ${s.size}`);
+  }
 });
 
 test('места мало: остаётся на том же, а не пропадает', () => {
@@ -144,17 +155,17 @@ test('места мало: остаётся на том же, а не пропа
   assert.equal(s.hwnd, 1);
 });
 
-test('переключили окно, а под ногами и там свободно: чаще пересаживается, но не чаще раза в 10 секунд', () => {
+test('переключили окно, а под ногами и там свободно: иногда пересаживается, но не чаще раза в минуту', () => {
   let moved = 0;
   for (let i = 0; i < 200; i++) {
     const { world, pet, went } = scene({ at: { x: 300, y: 600 } });
-    pet.seated = { at: world.now - 20000, focus: 2 };
+    pet.seated = { at: world.now - 70000, focus: 2 };
     if (pet.seekFocus(world)) { moved++; assert.equal(went[0].hwnd, 1); assert.ok(Math.hypot(went[0].x - 300, went[0].y - 600) >= 240); }
     assert.ok(!pet.seekFocus(world), 'на одно переключение решаем один раз');
-    pet.seated = { at: world.now - 3000, focus: 2 };
-    assert.ok(!pet.seekFocus(world), 'только что сел');
+    pet.seated = { at: world.now - 40000, focus: 2 };
+    assert.ok(!pet.seekFocus(world), 'недавно сел');
   }
-  assert.ok(moved > 120 && moved < 195, `пересел ${moved} из 200`);
+  assert.ok(moved > 60 && moved < 140, `пересел ${moved} из 200`);
 });
 
 test('курсор стоит на персонаже: через 3 секунды не спеша отходит в сторону, раньше нет', () => {
@@ -225,4 +236,45 @@ test('окно сменилось, пока шёл: понимает, что и�
   assert.ok(!pet.astray(world), 'цель и так в новом окне');
   Object.assign(pet, { goal: { x: 2000, y: 700 }, heading: 2, keep: 1 });
   assert.ok(!pet.astray(world), 'посадили мышкой');
+});
+
+test('окна переключают одно за другим: только что севший никуда не бежит', () => {
+  const { world, pet, went } = scene();
+  pet.seated = { at: world.now - 3000, focus: 2 };
+  assert.ok(!pet.seekFocus(world));
+  world.now += 4000;
+  assert.ok(pet.seekFocus(world));
+  assert.equal(went.length, 1);
+});
+
+test('больше сидит, чем гуляет', () => {
+  const { world, pet, went } = scene({ at: { x: 170, y: 600 } });
+  let still = 0;
+  Object.assign(pet, { moveAfter: Infinity, rest(now, act, sec) { still += sec; } });
+  while (still < 3600) pet.next(world);
+  assert.ok(went.length < 40, `прогулок за час: ${went.length}`);
+  for (const s of went) assert.ok(s.x < 500, `не к середине: ${s.x}`);
+});
+
+test('накрыло другим окном: только что сел, ждёт бледным; сидел давно, уходит быстро', () => {
+  for (const [sat, early, late] of [[5000, 2500, 3100], [60000, 500, 700]]) {
+    const { world, pet, went } = scene({ at: { x: 300, y: 600 }, busy: [{ left: 100, top: 100, right: 480, bottom: 600 }] });
+    const t0 = world.now;
+    Object.assign(pet, { doubt: 1, badSince: 0, seated: { at: t0 - sat, focus: 1 } });
+    pet.outside = () => false;
+    pet.afterScan(world);
+    world.now = t0 + early; pet.seated.at = world.now - sat; pet.afterScan(world);
+    assert.equal(went.length, 0);
+    world.now = t0 + late; pet.seated.at = world.now - sat; pet.afterScan(world);
+    assert.equal(went.length, 1);
+  }
+});
+
+test('в новом окне оказался посередине: отходит к краю, не дожидаясь минуты', () => {
+  for (let i = 0; i < 20; i++) {
+    const { world, pet, went } = scene({ at: { x: 560, y: 600 } });
+    pet.seated = { at: world.now - 7000, focus: 2 };
+    assert.ok(pet.seekFocus(world));
+    assert.ok(Math.abs(went[0].x - 500) > 200, `${went[0].x}`);
+  }
 });

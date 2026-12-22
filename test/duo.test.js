@@ -73,3 +73,14 @@ test('настройки прежней программы переносятс�
   assert.equal(adopt(dir, old), false);
   fs.rmSync(old, { recursive: true, force: true });
 });
+
+test('рост из прежних версий один раз уменьшается в полтора раза', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'db-'));
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ size: 190, name: 'Аня' }));
+  assert.equal(new Store(dir).data.size, 125);
+  const s = new Store(dir);
+  s.save({ size: 190 }); // выбрали крупного сами: больше не трогаем
+  assert.equal(new Store(dir).data.size, 190);
+  assert.equal(new Store(dir).data.name, 'Аня');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

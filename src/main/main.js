@@ -354,7 +354,7 @@ handle('name', (name) => {
   link.setMe(myProfile());
 });
 handle('size', (v) => {
-  store.save({ size: Math.max(90, Math.min(300, Math.round(Number(v) || 190))) });
+  store.save({ size: Math.max(70, Math.min(300, Math.round(Number(v) || 125))) });
   for (const p of world.pets) p.setUserSize(store.data.size);
   world.requestScan(300);
 });

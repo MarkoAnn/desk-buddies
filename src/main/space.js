@@ -213,9 +213,26 @@ function stale(x, y, avoid, reach) {
   return worst;
 }
 
+/** Насколько точка посередине прямоугольника: 0 у боковых краёв, 1 в самом центре, 0.5 посередине нижнего края. */
+function middle(x, y, box) {
+  const u = Math.min(1, Math.abs(2 * x - box.left - box.right) / (box.right - box.left));
+  const v = Math.min(1, Math.abs(2 * y - box.top - box.bottom) / (box.bottom - box.top));
+  return (1 - u) * (1 - v / 2);
+}
+
+/** Насколько на виду персонаж, стоящий в (x, y): в середине экрана и окна взгляд бывает чаще всего, там он мешает. */
+function centre(g, x, y, h) {
+  const c = Math.max(0, Math.min(g.cols - 1, Math.floor((x - g.origin.x) / g.px)));
+  const r = Math.max(0, Math.min(g.rows - 1, Math.floor((y - h / 2 - g.origin.y) / g.px)));
+  const z = g.zone[r * g.cols + c];
+  const whole = middle(x, y - h / 2, g.work);
+  return z >= 0 ? (whole + middle(x, y - h / 2, g.windows[z])) / 2 : whole;
+}
+
 function scoreSpot(g, s, ctx, rnd) {
-  let score = rnd() * 14 - 50 * heatAt(g, s) - 55 * stale(s.x, s.y, ctx.avoid, ctx.reach);
+  let score = rnd() * 14 - 50 * heatAt(g, s) - 35 * stale(s.x, s.y, ctx.avoid, ctx.reach);
   if (ctx.close) return score - 300 * (Math.hypot(s.x - ctx.close.x, s.y - ctx.close.y) / (Math.hypot(g.cols, g.rows) * g.px));
+  score -= 90 * centre(g, s.x, s.y, s.ch * g.px);
   if (s.edge) score += 16;
   const pad = Math.max(2, s.cw >> 1);
   const c0 = Math.max(0, s.c - pad);
@@ -244,7 +261,7 @@ function scoreSpot(g, s, ctx, rnd) {
  */
 function chooseSpot(g, { sizes, ratio, taken = [], from, cursor, friend, prefer, only = 0, avoid = [], banned = [], close = null, rnd = Math.random }) {
   const reach = sizes[0] * 3.5;
-  let backup = null; // место есть, но беспокойное или приевшееся: вдруг поменьше ростом найдётся получше
+  let backup = null; // место есть, но беспокойное, приевшееся или посередине: вдруг поменьше ростом найдётся получше
   let backupRank = -Infinity;
   for (const h of sizes) {
     const w = h * ratio;
@@ -259,7 +276,7 @@ function chooseSpot(g, { sizes, ratio, taken = [], from, cursor, friend, prefer,
     }
     if (!best) continue;
     const spot = { x: best.x, y: best.y, size: h, edge: best.edge, hwnd: hwndOf(g, best.zone), crowded: false, score: bestScore };
-    if (!close && heatAt(g, best) < 0.35 && stale(best.x, best.y, avoid, reach) < 0.35) return spot;
+    if (!close && heatAt(g, best) < 0.35 && stale(best.x, best.y, avoid, reach) < 0.35 && centre(g, best.x, best.y, h) < 0.35) return spot;
     const rank = bestScore + 60 * (h / sizes[0]);
     if (rank > backupRank) { backupRank = rank; backup = spot; }
   }
@@ -359,4 +376,4 @@ function roofUnder(g, x, y) {
   return w && Math.abs(w.top - y) <= 4 ? w.hwnd : 0;
 }
 
-module.exports = { CELL, DESKTOP, BLOCKED, buildGrid, findSpots, chooseSpot, stillFree, walkRange, floorBelow, landing, cover, hwndAt, roofUnder, overlaps };
+module.exports = { CELL, DESKTOP, BLOCKED, buildGrid, findSpots, chooseSpot, stillFree, walkRange, floorBelow, landing, cover, centre, hwndAt, roofUnder, overlaps };

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const DEFAULTS = { name: '', model: 'Cat', custom: null, size: 190, ghost: 30, shareAway: true, code: null, autostart: true, catchMouse: true, shown: true, trayHint: false, library: [], welcomed: false };
+const DEFAULTS = { name: '', model: 'Cat', custom: null, size: 125, sizing: 2, ghost: 30, shareAway: true, code: null, autostart: true, catchMouse: true, shown: true, trayHint: false, library: [], welcomed: false };
 const MAX_LOCAL = 60 * 1024 * 1024;
 
 class Store {
@@ -16,7 +16,13 @@ class Store {
     this.data = { ...DEFAULTS };
     // Если компьютер выключился посреди записи и файл испорчен, берём предыдущую копию.
     for (const file of [this.file, `${this.file}.bak`]) {
-      try { Object.assign(this.data, JSON.parse(fs.readFileSync(file, 'utf8'))); break; } catch { /* первый запуск или файл повреждён */ }
+      try {
+        const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+        // До версии 1.5 персонажи были в полтора раза крупнее: один раз уменьшаем тот рост, что был выбран.
+        if (saved.size && !saved.sizing) saved.size = Math.max(70, Math.round(saved.size / 7.5) * 5);
+        Object.assign(this.data, saved, { sizing: 2 });
+        break;
+      } catch { /* первый запуск или файл повреждён */ }
     }
   }
 

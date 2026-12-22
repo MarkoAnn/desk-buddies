@@ -8,7 +8,9 @@ const { plan, throwSpeed } = require('./flight');
 
 const STEPS = [1, 0.8, 0.63, 0.5];
 const PATIENCE = 3000; // мс: столько терпит курсор на себе, а потом не спеша отходит
-const REST = 10000; // мс: столько хотя бы посидит, прежде чем пересесть просто для разнообразия
+const REST = 60000; // мс: столько хотя бы посидит, прежде чем пересесть просто для разнообразия
+const DWELL = 6000; // мс: только что сел, за человеком в другое окно пока не бежит
+const TINY = 56; // меньше этого роста персонажа уже не разглядеть
 const NEAR = 3.2; // прыгаем не дальше стольких своих ростов, а дальше уходим и появляемся там
 
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -54,8 +56,8 @@ class Pet extends Body {
     this.stride = own ? Math.min(1.1, own * this.gait) : 0.6;
   }
 
-  sizes(scale) { return STEPS.map((k) => Math.max(Math.round(64 * scale), Math.round(this.userSize * scale * k))); }
-  halfSize(scale) { return Math.max(64 * scale, (this.userSize * scale) / 2); }
+  sizes(scale) { return STEPS.map((k) => Math.max(Math.round(TINY * scale), Math.round(this.userSize * scale * k))); }
+  halfSize(scale) { return Math.max(TINY * scale, (this.userSize * scale) / 2); }
   box() { const p = this.goal || this.pos; const s = this.goalSize || this.size; return { x: p.x, y: p.y, w: s * this.ratio, h: s }; }
   other(world) { return world.pets.find((p) => p !== this && p.visible); }
 
@@ -280,14 +282,18 @@ class Pet extends Body {
     if (!this.seek && this.under === f.hwnd) {
       // Окно сменилось, а мы случайно и в нём стоим на свободном. Обычно всё равно пересаживаемся, чтобы не торчать
       // на одном месте, но не чаще раза в REST: если окна переключают часто, беготня мешала бы.
-      if (this.seated.focus === f.hwnd || now - this.seated.at < REST) return false;
+      // Исключение: в новом окне это место посередине, на самом виду. Тогда отходим к краю, не дожидаясь.
+      const g = world.gridFor(this);
+      const inWay = Boolean(g) && space.centre(g, this.pos.x, this.pos.y, this.size) > 0.35;
+      if (this.seated.focus === f.hwnd || now - this.seated.at < (inWay ? DWELL : REST)) return false;
       this.seated.focus = f.hwnd;
-      if (Math.random() > 0.8) return false;
+      if (!inWay && Math.random() > 0.5) return false;
       const other = this.spotIn(world, f.hwnd, null, true);
       if (!other || Math.hypot(other.x - this.pos.x, other.y - this.pos.y) < this.size * 1.5) return false; // выбирать не из чего
       this.go(world, other, () => this.settle(other, world));
       return true;
     }
+    if (!this.seek && now - this.seated.at < DWELL) return false; // окна часто переключают: не мельтешим
     if (this.seekFor === f.hwnd && now < this.seekAt) return false;
     this.seekFor = f.hwnd;
     this.seekAt = now + 5000; // места там нет: попробуем позже, вдруг освободится
@@ -313,12 +319,13 @@ class Pet extends Body {
 
   settle(spot, world) {
     this.seek = false;
+    this.airSince = 0;
     this.recent = [{ ...this.pos }, ...this.recent].slice(0, 6);
     this.seated = { at: world.now, focus: world.focus ? world.focus.hwnd : 0 };
     this.badSince = 0;
     this.doubt = 0;
     this.crowded = Boolean(spot.crowded);
-    this.moveAfter = world.now + rand(90000, 210000);
+    this.moveAfter = world.now + rand(240000, 480000);
     this.hold(world, spot.hwnd);
   }
 
@@ -689,35 +696,35 @@ class Pet extends Body {
     if (this.snooze) { this.rest(now, 'sleep', rand(40, 80)); return; }
     if (this.after) { const act = this.after; this.after = null; this.rest(now, act, rand(14, 30)); return; }
     if (this.corner) {
-      const act = pick(['work', 'work', 'look', 'sit', 'eat', 'idle', 'happy']);
-      this.rest(now, act, act === 'sit' ? rand(8, 20) : rand(3, 7));
+      const act = pick(['work', 'work', 'look', 'sit', 'sit', 'eat', 'idle']);
+      this.rest(now, act, act === 'sit' ? rand(20, 45) : rand(6, 14));
       return;
     }
     const g = world.gridFor(this);
     if (now > this.moveAfter) { this.moveAfter = now + 60000; this.stroll(world); if (this.mode !== 'rest') return; }
     const roll = Math.random();
-    if (roll < 0.36 && g && !this.crowded && !this.doubt) {
+    if (roll < 0.1 && g && !this.crowded && !this.doubt) {
       const r = space.walkRange(g, this.pos.x, this.pos.y, this.width, this.size);
       const other = this.other(world);
       const home = this.kept(world) && this.nest;
-      const far = home ? this.size : 420; // где посадили, там и топчется
+      const far = home ? this.size : 260; // где посадили, там и топчется
       const mid = home ? this.nest.x : this.pos.x;
       const x = Math.max(r.min, Math.min(r.max, rand(mid - far, mid + far)));
       const blocked = (other && space.overlaps(x, this.pos.y, this.width, this.size, other.box(), 4)) || this.bans(world).some((b) => Math.hypot(x - b.x, this.pos.y - b.y) < b.r);
       const c = world.cursor; // сквозь курсор и под него не ходим
       const poked = c.y > this.pos.y - this.size * 1.15 && c.y < this.pos.y + this.size * 0.2
         && c.x > Math.min(x, this.pos.x) - this.size * 0.9 && c.x < Math.max(x, this.pos.x) + this.size * 0.9;
-      if (Math.abs(x - this.pos.x) > 40 && !blocked && !poked) {
+      if (Math.abs(x - this.pos.x) > 40 && !blocked && !poked && space.centre(g, x, this.pos.y, this.size) <= Math.max(0.3, space.centre(g, this.pos.x, this.pos.y, this.size))) {
         this.go(world, { x, y: this.pos.y, size: this.size, hwnd: this.attach ? this.attach.hwnd : 0 }, null);
         return;
       }
     }
-    if (Math.random() < 0.4) this.dir *= -1;
+    if (Math.random() < 0.25) this.dir *= -1;
     // Спит персонаж, только когда человека долго нет: см. doze().
-    if (roll < 0.6) this.rest(now, 'sit', rand(14, 35));
-    else if (roll < 0.69) this.rest(now, 'happy', rand(2, 4));
-    else if (roll < 0.84) this.rest(now, pick(['look', 'eat', 'dance']), rand(3, 6));
-    else this.rest(now, 'idle', rand(4, 9));
+    if (roll < 0.62) this.rest(now, 'sit', rand(30, 70));
+    else if (roll < 0.66) this.rest(now, 'happy', rand(2, 4));
+    else if (roll < 0.75) this.rest(now, pick(['look', 'look', 'eat', 'dance']), rand(3, 6));
+    else this.rest(now, 'idle', rand(10, 25));
   }
 
   /** Пришла свежая карта экрана: проверяем, не мешаем ли и есть ли пол под ногами. */
@@ -743,7 +750,10 @@ class Pet extends Body {
       const { now } = world;
       if (!this.badSince) this.badSince = now;
       // После переключения окна решаем быстро, но не дёргаемся, пока окна листают одно за другим.
-      const wait = out ? 0 : this.doubt ? 380 : 900;
+      // А если просто бежит текст, ждём подольше: пока стоим бледными, и часто место скоро освобождается само.
+      // Если только что сел, тем более ждём: окна переключают туда-сюда, и бегать за каждым разом хуже, чем побыть бледным.
+      const fresh = now - this.seated.at < 15000;
+      const wait = out ? 0 : this.doubt ? (fresh ? 3000 : 600) : fresh ? 4000 : 2200;
       if (now - this.badSince < wait) { world.requestScan(170); return; }
       if (!out && !world.focusSeen()) { world.requestScan(170); return; } // новое окно ещё не показалось: пока просто бледный
       this.badSince = 0;
@@ -755,7 +765,12 @@ class Pet extends Body {
     this.doubt = 0;
     if (this.seekFocus(world)) return;
     const f = space.floorBelow(g, this.pos.x, this.pos.y, this.width * 0.8, this.size * 0.9);
-    if (f && f.y - this.pos.y > 24) { this.fly(world, 0, 0); return; }
+    // Пол исчез. Падаем, только если он не вернулся через пару секунд: в окнах всё время что-то мигает.
+    if (f && f.y - this.pos.y > 24) {
+      if (!this.airSince) this.airSince = world.now;
+      if (world.now - this.airSince >= 1800) { this.airSince = 0; this.fly(world, 0, 0); return; }
+      world.requestScan(1850);
+    } else this.airSince = 0;
     this.hold(world, space.hwndAt(g, this.pos.x, this.pos.y - this.size / 2));
     this.remember(world);
   }
@@ -780,7 +795,7 @@ class Pet extends Body {
     let best = null;
     for (const s of world.openScreens()) {
       const spot = space.chooseSpot(s.grid, {
-        sizes: [...new Set([half, Math.max(64 * scale, half * 0.8)])], ratio: this.ratio, only: hwnd, prefer: low, cursor: world.cursor, banned: this.bans(world),
+        sizes: [...new Set([half, Math.max(TINY * scale, half * 0.8)])], ratio: this.ratio, only: hwnd, prefer: low, cursor: world.cursor, banned: this.bans(world),
         ...(this.kept(world) ? { close: this.nest || this.pos } : { avoid: this.recent.slice(0, 3) }), taken: other ? [other.box()] : [],
       });
       if (spot && (!best || spot.score > best.score)) best = spot;
