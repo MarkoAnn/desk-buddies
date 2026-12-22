@@ -8,6 +8,7 @@ const dwmapi = koffi.load('dwmapi.dll');
 const shcore = koffi.load('shcore.dll');
 
 koffi.struct('RECT', { left: 'int32', top: 'int32', right: 'int32', bottom: 'int32' });
+koffi.struct('LASTINPUTINFO', { cbSize: 'uint32', dwTime: 'uint32' });
 koffi.struct('POINT', { x: 'int32', y: 'int32' });
 koffi.struct('MONITORINFO', { cbSize: 'uint32', rcMonitor: 'RECT', rcWork: 'RECT', dwFlags: 'uint32' });
 
@@ -28,6 +29,7 @@ const winmm = koffi.load('winmm.dll');
 const timeBeginPeriod = winmm.func('uint32 __stdcall timeBeginPeriod(uint32)');
 const timeEndPeriod = winmm.func('uint32 __stdcall timeEndPeriod(uint32)');
 const GetForegroundWindow = user32.func('intptr_t __stdcall GetForegroundWindow()');
+const GetLastInputInfo = user32.func('bool __stdcall GetLastInputInfo(_Inout_ LASTINPUTINFO*)');
 const GetCursorPos = user32.func('bool __stdcall GetCursorPos(_Out_ POINT*)');
 const SetWindowPos = user32.func('bool __stdcall SetWindowPos(intptr_t, intptr_t, int, int, int, int, uint32)');
 const SetWindowDisplayAffinity = user32.func('bool __stdcall SetWindowDisplayAffinity(intptr_t, uint32)');
@@ -149,6 +151,12 @@ function cursor() {
   return p;
 }
 
+/** Когда последний раз трогали мышь или клавиатуру. Что именно нажали, Windows здесь не говорит, и нам это не нужно. */
+function lastInput() {
+  const i = { cbSize: 8, dwTime: 0 };
+  return GetLastInputInfo(i) ? i.dwTime : 0;
+}
+
 /** На время снимка убираем персонажей из кадра, чтобы видеть, что под ними. На самом экране ничего не мигает. */
 function hideFromCapture(hwnd, hidden) {
   return SetWindowDisplayAffinity(hwnd, hidden ? 0x11 : 0);
@@ -201,4 +209,4 @@ function onForeground(fn) {
 
 const isAlive = (h) => IsWindow(h) && IsWindowVisible(h) && !IsIconic(h) && !isCloaked(h);
 
-module.exports = { listWindows, fullscreenClass, listMonitors, frame, bounds, className, place, move, cursor, hideFromCapture, isAlive, watch, onForeground, fineTimer, GetForegroundWindow, pidOf };
+module.exports = { listWindows, fullscreenClass, listMonitors, frame, bounds, className, place, move, cursor, lastInput, hideFromCapture, isAlive, watch, onForeground, fineTimer, GetForegroundWindow, pidOf };

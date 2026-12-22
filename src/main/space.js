@@ -29,9 +29,10 @@ function sum(int, cols, c0, r0, c1, r1) {
  * @param {{lum:Uint8Array, sw:number, sh:number, shrink:number, origin:{x:number,y:number},
  *          windows:{hwnd:number,left:number,top:number,right:number,bottom:number}[],
  *          work:{left:number,top:number,right:number,bottom:number},
- *          before?:object, age?:number}} input before: прошлая карта этого же экрана, age: сколько мс ей было
+ *          before?:object, age?:number}} input before: прошлая карта этого же экрана, age: сколько мс ей было,
+ *          memory: Map, где между снимками хранится память о движении в каждом окне
  */
-function buildGrid({ lum, sw, sh, shrink, origin, windows, work, before = null, age = 0 }) {
+function buildGrid({ lum, sw, sh, shrink, origin, windows, work, before = null, age = 0, memory = null, now = Date.now() }) {
   const cols = Math.floor(sw / CELL);
   const rows = Math.floor(sh / CELL);
   const px = CELL * shrink;
@@ -95,15 +96,132 @@ function buildGrid({ lum, sw, sh, shrink, origin, windows, work, before = null, 
     }
   }
 
+  const { near, shake, moving, restless } = shakeOf({ cols, rows, zone, windows, lum, sw }, before, memory, now);
   const heat = heatOf({ cols, rows, zone, busy, windows }, before, age);
+  for (let i = 0; i < heat.length; i++) if (shake[i] > heat[i]) heat[i] = shake[i];
 
   return {
-    cols, rows, px, origin, zone, busy, windows, work, lum, sw, sh, shrink, heat,
+    cols, rows, px, origin, zone, busy, windows, work, lum, sw, sh, shrink, heat, near,
     iHeat: integral(heat, cols, rows),
+    iNear: integral(near, cols, rows),
+    iShake: integral(shake, cols, rows),
+    at: now,
+    moving, // прямо сейчас где-то движется
+    restless, // недавно двигалось: память об этом ещё остывает
     iBusy: integral(busy, cols, rows),
     iRight: integral(edgeRight, cols, rows),
     iDown: integral(edgeDown, cols, rows),
   };
+}
+
+const KICK = 45; // насколько портит место движение, которое длится; 100 это предел, от 50 место беспокойное
+const ONCE = 12; // а разовая перемена (открылась страница, пришло сообщение) портит чуть-чуть и беспокойным место не делает
+const FORGET = 240000; // за столько мс память о движении слабеет вдвое
+const AROUND = 4; // клеток: просветы между строками листающегося списка тоже считаются движущимися
+
+/**
+ * Где содержимое движется: листают список, бежит текст, идёт видео. Сравниваем два снимка подряд.
+ * near: движется прямо сейчас (0 или 1). shake: как часто двигалось в последние минуты, 0..100. Помним отдельно для каждого
+ * окна: переключились туда и обратно, а персонаж всё ещё знает, где там список, а где спокойное поле.
+ */
+function shakeOf(g, before, memory, t) {
+  const { cols, rows, zone, windows, lum, sw } = g;
+  const near = new Uint8Array(cols * rows);
+  const shake = new Uint8Array(cols * rows);
+  const old = before && before.cols === cols && before.rows === rows && before.sw === sw ? before : null;
+  const place = (w) => (w ? `${w.left},${w.top},${w.right},${w.bottom}` : '');
+  const mark = (list, z) => (z >= 0 ? `${list[z].hwnd}:${place(list[z])}` : String(z));
+  if (old) {
+    const now = new Map();
+    const was = new Map();
+    const raw = new Uint8Array(cols * rows);
+    const count = new Map(); // сколько клеток у окна и сколько из них изменилось
+    let any = false;
+    for (let i = 0; i < raw.length; i++) {
+      const a = zone[i];
+      const b = old.zone[i];
+      if (a === BLOCKED) continue;
+      if (!now.has(a)) now.set(a, mark(windows, a));
+      if (!was.has(b)) was.set(b, mark(old.windows, b));
+      if (now.get(a) !== was.get(b)) continue; // здесь теперь другое окно или оно переехало: это не движение внутри
+      const x0 = (i % cols) * CELL;
+      const y0 = ((i / cols) | 0) * CELL;
+      let diff = 0;
+      for (let y = y0; y < y0 + CELL; y++) for (let x = x0; x < x0 + CELL; x++) if (Math.abs(lum[y * sw + x] - old.lum[y * sw + x]) > 18) diff++;
+      if (!count.has(a)) count.set(a, [0, 0]);
+      const n = count.get(a);
+      n[0]++;
+      if (diff > 1) { raw[i] = 1; n[1]++; any = true; }
+    }
+    // Разом сменилось почти всё окно: открыли другую вкладку или страницу. Это не прокрутка, если только не повторится сразу же.
+    for (const [z, [all, changed]] of count) {
+      if (changed < all * 0.7) continue;
+      const key = z >= 0 ? windows[z].hwnd : 0;
+      const last = memory && memory.get(`page:${key}`);
+      if (memory) memory.set(`page:${key}`, t);
+      if (!last || t - last > 3000) for (let i = 0; i < raw.length; i++) if (zone[i] === z) raw[i] = 0;
+    }
+    if (any) {
+      const int = integral(raw, cols, rows);
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          if (sum(int, cols, Math.max(0, c - AROUND), Math.max(0, r - AROUND), Math.min(cols, c + AROUND + 1), Math.min(rows, r + AROUND + 1)) > 0) near[r * cols + c] = 1;
+        }
+      }
+    }
+  }
+  const done = () => ({ near, shake, moving: near.includes(1), restless: shake.some((v) => v > 4) });
+  const lasting = old && old.near && t - old.at < 3500 ? old.near : null; // двигалось и на прошлом снимке
+  if (!memory) { for (let i = 0; i < near.length; i++) shake[i] = near[i] * KICK; return done(); }
+  const maps = new Map();
+  for (let i = 0; i < near.length; i++) {
+    const z = zone[i];
+    if (z === BLOCKED) continue;
+    let m = maps.get(z);
+    if (!m) {
+      const key = z >= 0 ? windows[z].hwnd : 0;
+      const spot = place(windows[z]);
+      m = memory.get(key);
+      if (!m || m.spot !== spot || m.data.length !== near.length) m = { spot, at: t, data: new Float32Array(near.length) };
+      const keep = 0.5 ** ((t - m.at) / FORGET);
+      if (keep < 1) for (let k = 0; k < m.data.length; k++) m.data[k] *= keep;
+      m.at = t;
+      memory.delete(key);
+      memory.set(key, m);
+      maps.set(z, m);
+    }
+    if (near[i]) m.data[i] = lasting && lasting[i] ? Math.min(100, m.data[i] + KICK) : Math.max(m.data[i], Math.min(40, m.data[i] + ONCE));
+    shake[i] = m.data[i];
+  }
+  while (memory.size > 60) memory.delete(memory.keys().next().value);
+  return done();
+}
+
+/** Спокойно ли в прямоугольнике клеток: сейчас ничего не движется и в последние минуты двигалось редко. */
+function steadyBox(g, c0, r0, c1, r1) {
+  const n = (c1 - c0) * (r1 - r0);
+  return n > 0 && sum(g.iNear, g.cols, c0, r0, c1, r1) <= 0.1 * n && sum(g.iShake, g.cols, c0, r0, c1, r1) < 50 * n;
+}
+
+/** Спокойно ли и вокруг места s, на ширину персонажа в каждую сторону: просвет посреди списка не подойдёт. */
+function steadyWide(g, s) {
+  const c0 = Math.max(0, s.c - s.cw);
+  const c1 = Math.min(g.cols, s.c + 2 * s.cw);
+  const r0 = Math.max(0, s.r + 1 - s.ch - (s.ch >> 1));
+  const r1 = Math.min(g.rows, s.r + 1 + (s.ch >> 1));
+  const n = (c1 - c0) * (r1 - r0);
+  return sum(g.iNear, g.cols, c0, r0, c1, r1) <= 0.04 * n && sum(g.iShake, g.cols, c0, r0, c1, r1) < 25 * n;
+}
+
+/** Движется ли содержимое под персонажем: now доля того, что движется сейчас, past как часто двигалось, 0..1. */
+function stir(g, x, y, w, h) {
+  const c0 = Math.max(0, Math.floor((x - w / 2 - g.origin.x) / g.px + 0.3));
+  const c1 = Math.min(g.cols, Math.ceil((x + w / 2 - g.origin.x) / g.px - 0.3));
+  const r0 = Math.max(0, Math.floor((y - h - g.origin.y) / g.px + 0.3));
+  const r1 = Math.min(g.rows, Math.floor((y - g.origin.y + 1) / g.px));
+  const n = (c1 - c0) * (r1 - r0);
+  if (c1 <= c0 || r1 <= r0) return { now: 0, past: 0 };
+  return { now: sum(g.iNear, g.cols, c0, r0, c1, r1) / n, past: sum(g.iShake, g.cols, c0, r0, c1, r1) / (100 * n) };
 }
 
 const COOL = 30000; // за столько мс память о занятости слабеет вдвое
@@ -230,7 +348,7 @@ function centre(g, x, y, h) {
 }
 
 function scoreSpot(g, s, ctx, rnd) {
-  let score = rnd() * 14 - 50 * heatAt(g, s) - 35 * stale(s.x, s.y, ctx.avoid, ctx.reach);
+  let score = rnd() * 14 - 70 * heatAt(g, s) - 35 * stale(s.x, s.y, ctx.avoid, ctx.reach);
   if (ctx.close) return score - 300 * (Math.hypot(s.x - ctx.close.x, s.y - ctx.close.y) / (Math.hypot(g.cols, g.rows) * g.px));
   score -= 90 * centre(g, s.x, s.y, s.ch * g.px);
   if (s.edge) score += 16;
@@ -257,9 +375,10 @@ function scoreSpot(g, s, ctx, rnd) {
  * Всегда что-то возвращает: если пусто нигде нет, берёт наименее занятый участок у нижнего края.
  * avoid: где сидел недавно. Если есть куда, сядет в другое место, пусть даже став чуть меньше.
  * close: главное, чтобы поближе к этой точке. banned: сюда нельзя, круги { x, y, r }.
+ * steady: только там, где содержимое не движется; 'wide': чтобы и вокруг было спокойно.
  * only: искать только внутри этого окна. Тогда, если места нет, вернёт null. prefer: к какой точке тянуться.
  */
-function chooseSpot(g, { sizes, ratio, taken = [], from, cursor, friend, prefer, only = 0, avoid = [], banned = [], close = null, rnd = Math.random }) {
+function chooseSpot(g, { sizes, ratio, taken = [], from, cursor, friend, prefer, only = 0, avoid = [], banned = [], close = null, steady = false, rnd = Math.random }) {
   const reach = sizes[0] * 3.5;
   let backup = null; // место есть, но беспокойное, приевшееся или посередине: вдруг поменьше ростом найдётся получше
   let backupRank = -Infinity;
@@ -271,6 +390,8 @@ function chooseSpot(g, { sizes, ratio, taken = [], from, cursor, friend, prefer,
       if (only && hwndOf(g, s.zone) !== only) continue;
       if (taken.some((t) => overlaps(s.x, s.y, w, h, t, 6))) continue;
       if (banned.some((b) => Math.hypot(s.x - b.x, s.y - b.y) < b.r)) continue;
+      if (steady && !steadyBox(g, s.c, s.r - s.ch + 1, s.c + s.cw, s.r + 1)) continue;
+      if (steady === 'wide' && !steadyWide(g, s)) continue;
       const score = scoreSpot(g, s, { from, cursor, friend, prefer, avoid, reach, close }, rnd);
       if (score > bestScore) { bestScore = score; best = s; }
     }
@@ -376,4 +497,4 @@ function roofUnder(g, x, y) {
   return w && Math.abs(w.top - y) <= 4 ? w.hwnd : 0;
 }
 
-module.exports = { CELL, DESKTOP, BLOCKED, buildGrid, findSpots, chooseSpot, stillFree, walkRange, floorBelow, landing, cover, centre, hwndAt, roofUnder, overlaps };
+module.exports = { CELL, DESKTOP, BLOCKED, buildGrid, findSpots, chooseSpot, stillFree, walkRange, floorBelow, landing, cover, centre, stir, hwndAt, roofUnder, overlaps };

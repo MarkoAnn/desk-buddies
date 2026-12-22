@@ -9,6 +9,7 @@ const { Duo } = require('./duo');
 
 const SHRINK = 4;
 const SCAN_EVERY = 2500;
+const SCAN_FAST = 600; // человек листает или печатает
 const SCAN_CALM = 6000; // на экране ничего не меняется
 const SCAN_IDLE = 12000; // за компьютером никого нет
 const SETTLE = 450; // столько ждём после переключения: вдруг окна просто листают
@@ -38,6 +39,8 @@ class World {
     this.ghost = 0.3; // видимость персонажа над текстом
     this.front = 0; // окно на переднем плане
     this.menu = false; // открыто меню персонажа
+    this.input = { tick: 0, x: 0, y: 0, at: 0 }; // at: когда человек последний раз листал или печатал, а не просто вёл мышкой
+    this.rounds = 0;
     this.focus = null; // { hwnd, since }: окно, в котором человек работает
     this.idle = 0; // сколько секунд никто не трогает мышь и клавиатуру
     this.calm = 0; // сколько снимков подряд ничего не менялось
@@ -100,7 +103,7 @@ class World {
     const key = JSON.stringify(fresh);
     if (key === this.screensKey) return;
     this.screensKey = key;
-    this.screens = fresh.map((m) => ({ ...m, grid: null, gridAt: 0, fullscreen: false, fullSince: 0 }));
+    this.screens = fresh.map((m) => ({ ...m, grid: null, gridAt: 0, memory: new Map(), fullscreen: false, fullSince: 0 }));
     for (const p of this.pets) if (p.visible) p.settleOn(this.screenAt(p.pos.x, p.pos.y - 1));
     this.lostScreen = true; // после снимка проверим, не остался ли кто-то на отключённом мониторе
     this.requestScan(200);
@@ -179,6 +182,7 @@ class World {
     this.lookFullscreen(windows);
     this.lookExplorer(windows);
     if (!this.explorer) this.duo.tick(this);
+    if (this.busyHands() && Date.now() - this.scanAt > SCAN_FAST) this.requestScan(0);
     if (Date.now() >= this.nextScan && !this.scanning && Date.now() - this.windowMovedAt > 250 && this.screens.some((s) => !s.fullscreen)) this.scan();
   }
 
@@ -253,6 +257,25 @@ class World {
 
   // --- Снимки ---
 
+  /** Человек прямо сейчас листает или печатает: было нажатие или прокрутка, а курсор на месте. */
+  busyHands() {
+    const i = this.input;
+    const tick = native.lastInput();
+    const { x, y } = this.cursor;
+    if (tick !== i.tick && x === i.x && y === i.y) i.at = Date.now();
+    Object.assign(i, { tick, x, y });
+    return Date.now() - i.at < 900 && this.pets.some((p) => p.visible);
+  }
+
+  /** Какие мониторы снимать. Пока листают, чаще всего хватает одного, где все и сидят: так быстрее. */
+  toScan(shown) {
+    const open = this.screens.filter((x) => !x.fullscreen);
+    const main = this.activeScreen();
+    this.rounds++;
+    const one = Date.now() - this.input.at < 900 && this.rounds % 4 && this.focusSeen() && open.includes(main) && shown.length && shown.every((p) => p.home === main);
+    return one ? [main] : open;
+  }
+
   requestScan(delay) { this.nextScan = Math.min(this.nextScan, Date.now() + delay); }
 
   async scan() {
@@ -266,7 +289,7 @@ class World {
       for (const p of shown) native.hideFromCapture(p.hwnd, true);
       if (shown.length) await sleep(45); // Windows применяет это со следующего кадра
       let ms = 0;
-      for (const s of this.screens.filter((x) => !x.fullscreen)) {
+      for (const s of this.toScan(shown)) {
         const m = s.rect;
         const w = m.right - m.left;
         const h = m.bottom - m.top;
@@ -277,11 +300,12 @@ class World {
         if (!res || !res.lum) continue;
         ms += res.ms;
         const mark = windows.map((v) => `${v.hwnd}:${v.left},${v.top},${v.right},${v.bottom}`).join('|');
-        if (s.grid && s.seenMark === mark && s.seen && Buffer.compare(s.seen, res.lum) === 0) continue; // ни одна точка не изменилась
-        same = false;
+        const still = s.grid && s.seenMark === mark && s.seen && Buffer.compare(s.seen, res.lum) === 0; // ни одна точка не изменилась
+        if (still && !s.grid.moving && !(s.grid.restless && Date.now() - s.gridAt > 20000)) continue;
+        if (!still) same = false; // а если всё замерло после прокрутки, карту всё же обновим: там теперь спокойно
         s.seen = res.lum;
         s.seenMark = mark;
-        s.grid = space.buildGrid({ lum: res.lum, sw, sh, shrink: SHRINK, origin: { x: m.left, y: m.top }, windows, work: s.work, before: s.grid, age: Date.now() - s.gridAt });
+        s.grid = space.buildGrid({ lum: res.lum, sw, sh, shrink: SHRINK, origin: { x: m.left, y: m.top }, windows, work: s.work, before: s.grid, age: Date.now() - s.gridAt, memory: s.memory });
         s.gridAt = Date.now();
       }
       this.scans++;

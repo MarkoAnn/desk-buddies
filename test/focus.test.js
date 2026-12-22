@@ -117,7 +117,8 @@ test('там, где недавно бежал текст, не садится, 
   const before = screen(LEFT, windows, text).grid;
   const pickAll = (grid) => Array.from({ length: 40 }, () => space.chooseSpot(grid, { sizes: [160], ratio: 0.8, from: { x: 200, y: 720 } }).x);
   assert.ok(pickAll(screen(LEFT, windows, [], { before, age: 3000 }).grid).every((x) => x > 640));
-  assert.ok(pickAll(screen(LEFT, windows, [], { before, age: 240000 }).grid).some((x) => x < 640));
+  const gone = screen(LEFT, windows, [], { before, age: 3000 }).grid;
+  assert.ok(pickAll(screen(LEFT, windows, [], { before: gone, age: 240000 }).grid).some((x) => x < 640));
   const other = screen(LEFT, [{ ...windows[0], hwnd: 7 }], [], { before, age: 0 }).grid;
   assert.equal(other.heat.reduce((a, b) => a + b, 0), 0, 'другое окно: память не про него');
 });
@@ -277,4 +278,153 @@ test('в новом окне оказался посередине: отходи
     assert.ok(pet.seekFocus(world));
     assert.ok(Math.abs(went[0].x - 500) > 200, `${went[0].x}`);
   }
+});
+
+// --- Прокрутка ---
+
+const TG = [{ hwnd: 1, left: 0, top: 0, right: 1280, bottom: 720 }];
+/** Список слева, шириной 480: строки по 40, между ними просветы по 120. shift: насколько прокрутили. */
+const list = (shift) => { const out = []; for (let y = -160 + (shift % 160); y < 720; y += 160) if (y + 40 > 0) out.push({ left: 40, top: Math.max(0, y), right: 440, bottom: Math.min(720, y + 40) }); return out; };
+/** Листаем список times раз и возвращаем последнюю карту экрана. */
+function scrolled(times, { memory = new Map(), from = 1e6, step = 600, windows = TG, before = null } = {}) {
+  let grid = before;
+  for (let i = 0; i <= times; i++) grid = screen(LEFT, windows, list(i * 56), { before: grid, age: step, memory, now: from + i * step }).grid;
+  return grid;
+}
+
+test('листают список: просветы между строками тоже считаются движущимися, а поле справа нет', () => {
+  const g = scrolled(4);
+  assert.ok(space.stir(g, 240, 160, 80, 100).now > 0.9, 'в просвете списка');
+  assert.equal(space.stir(g, 900, 700, 80, 100).now, 0, 'справа');
+  for (let i = 0; i < 40; i++) {
+    const s = space.chooseSpot(g, { sizes: [100, 80], ratio: 0.8, only: 1, steady: true });
+    assert.ok(s.x > 500, `${s.x}`);
+  }
+});
+
+test('перестали листать, ушли в другое окно и вернулись: где список, ещё помнит, а через время забывает', () => {
+  const memory = new Map();
+  scrolled(4, { memory });
+  const other = [{ hwnd: 9, left: 0, top: 0, right: 1280, bottom: 720 }];
+  const away = screen(LEFT, other, [], { memory, now: 1e6 + 5000 }).grid;
+  const back = (now) => screen(LEFT, TG, list(0), { before: away, age: 5000, memory, now }).grid;
+  assert.equal(space.stir(away, 240, 160, 80, 100).past, 0, 'в другом окне списка нет');
+  const soon = space.stir(back(1e6 + 10000), 240, 160, 80, 100);
+  assert.ok(soon.now === 0 && soon.past > 0.8, JSON.stringify(soon));
+  assert.ok(space.stir(back(1e6 + 900000), 240, 160, 80, 100).past < 0.1);
+});
+
+test('открыли другую вкладку: это не прокрутка', () => {
+  const memory = new Map();
+  const page = (k) => [{ left: 0, top: 0, right: 1280, bottom: 600 }].map((b) => ({ ...b, left: k }));
+  const a = screen(LEFT, TG, [], { memory, now: 1e6 }).grid;
+  const b = screen(LEFT, TG, page(0), { before: a, memory, now: 1e6 + 2500 }).grid;
+  assert.ok(!b.moving);
+  const c = screen(LEFT, TG, [], { before: b, memory, now: 1e6 + 3100 }).grid;
+  assert.ok(c.moving, 'повторилось сразу же: значит, всё-таки движется');
+});
+
+test('под персонажем листают: уходит сразу, даже если только что сел, и не обратно в список', () => {
+  for (const shift of [3, 4, 5]) { // и когда он поверх строк, и когда случайно в просвете
+    const { world, pet, went } = scene({ at: { x: 300, y: 600 } });
+    const windows = world.windows;
+    const memory = new Map();
+    let grid = null;
+    const rows = (k) => { const out = []; for (let y = 108 + (k * 24) % 120; y < 590; y += 120) out.push({ left: 120, top: y, right: 440, bottom: Math.min(596, y + 32) }); return out; };
+    for (let i = 0; i <= shift; i++) grid = screen(LEFT, windows, rows(i), { before: grid, age: 600, memory, now: world.now - (shift - i) * 600 }).grid;
+    world.screens[0].grid = grid;
+    pet.home = world.screens[0];
+    pet.seated = { at: world.now - 2000, focus: 1 };
+    pet.afterScan(world);
+    assert.equal(went.length, 1, `прокрутка ${shift}`);
+    assert.ok(went[0].x > 480, `ушёл в ${went[0].x}`);
+  }
+});
+
+test('рядом ничего не движется: с места не срывается', () => {
+  const { world, pet, went } = scene({ at: { x: 700, y: 600 } });
+  const memory = new Map();
+  let grid = null;
+  for (let i = 0; i < 5; i++) grid = screen(LEFT, world.windows, [{ left: 120, top: 120 + i * 24, right: 400, bottom: 200 + i * 24 }], { before: grid, age: 600, memory, now: world.now - (4 - i) * 600 }).grid;
+  world.screens[0].grid = grid;
+  pet.home = world.screens[0];
+  pet.under = 1;
+  pet.hold = () => {}; pet.remember = () => {};
+  pet.afterScan(world);
+  assert.equal(went.length, 0);
+});
+
+test('листает или печатает: смотрим на экран чаще, просто ведёт мышкой: нет', () => {
+  const native = require('../src/main/native');
+  const real = native.lastInput;
+  let tick = 1;
+  native.lastInput = () => tick;
+  try {
+    const { world } = scene();
+    world.input = { tick: 1, x: 5, y: 5, at: 0 };
+    assert.ok(!world.busyHands(), 'ничего не трогали');
+    tick = 2; world.cursor = { x: 50, y: 5 };
+    assert.ok(!world.busyHands(), 'двинули мышкой');
+    tick = 3;
+    assert.ok(world.busyHands(), 'курсор стоит, а ввод есть: колёсико или клавиши');
+  } finally { native.lastInput = real; }
+});
+
+test('страницы открывают одну за другой: место остаётся спокойным, это не прокрутка', () => {
+  const memory = new Map();
+  let grid = null;
+  for (let i = 0; i < 8; i++) grid = screen(LEFT, TG, i % 2 ? [{ left: 640, top: 0, right: 1280, bottom: 720 }] : [], { before: grid, age: 10000, memory, now: 1e6 + i * 10000 }).grid;
+  grid = screen(LEFT, TG, [], { before: screen(LEFT, TG, [], { before: grid, age: 100, memory, now: 1e6 + 80000 }).grid, age: 2500, memory, now: 1e6 + 82500 }).grid;
+  assert.ok(space.stir(grid, 900, 700, 80, 100).past < 0.5);
+});
+
+test('свободно только в списке, который листают: стоит рядом с окном, а не возвращается туда', () => {
+  const { world, pet, went } = scene({ at: { x: 1100, y: 700 } });
+  const memory = new Map();
+  let grid = null;
+  for (let i = 0; i < 5; i++) {
+    const rows = [{ left: 440, top: 100, right: 900, bottom: 600 }];
+    for (let y = 108 + (i * 24) % 120; y < 590; y += 120) rows.push({ left: 120, top: y, right: 440, bottom: Math.min(596, y + 32) });
+    grid = screen(LEFT, world.windows, rows, { before: grid, age: 600, memory, now: world.now - (4 - i) * 600 }).grid;
+  }
+  world.screens[0].grid = grid;
+  pet.home = world.screens[0];
+  pet.under = 0;
+  pet.seated = { at: world.now - 90000, focus: 0 };
+  assert.ok(!pet.seekFocus(world));
+  assert.equal(went.length, 0);
+});
+
+test('просвет посреди списка не годится, даже если сам не двигался', () => {
+  const memory = new Map();
+  let grid = null;
+  // Две бегущие полосы, между ними 200 точек пустоты, а справа большое спокойное поле.
+  for (let i = 0; i < 4; i++) {
+    const busy = [];
+    for (let y = (i * 24) % 96; y < 700; y += 96) busy.push({ left: 40, top: y, right: 160, bottom: y + 32 }, { left: 360, top: y, right: 480, bottom: y + 32 });
+    grid = screen(LEFT, TG, busy, { before: grid, age: 600, memory, now: 1e6 + i * 600 }).grid;
+  }
+  for (let i = 0; i < 30; i++) {
+    const s = space.chooseSpot(grid, { sizes: [100], ratio: 0.8, only: 1, steady: 'wide' });
+    assert.ok(s.x > 550, `${s.x}`);
+  }
+});
+
+test('движется всё сразу: не скачет с места на место', () => {
+  const { world, pet, went } = scene({ at: { x: 300, y: 600 } });
+  world.screens = [world.screens[0]];
+  const memory = new Map();
+  let grid = null;
+  const t0 = world.now;
+  for (let i = 0; i < 40; i++) {
+    world.now = t0 + i * 600;
+    const busy = [];
+    for (let y = (i * 24) % 72; y < 720; y += 72) busy.push({ left: 0, top: y, right: 1280, bottom: Math.min(720, y + 36) });
+    grid = screen(LEFT, world.windows, busy, { before: grid, age: 600, memory, now: world.now }).grid;
+    world.screens[0].grid = grid; world.scanAt = world.now; pet.home = world.screens[0];
+    const n = went.length;
+    pet.afterScan(world);
+    if (went.length > n) pet.seated = { at: world.now, focus: 1 };
+  }
+  assert.ok(went.length <= 3, `за 24 секунды пересел ${went.length} раз`);
 });
