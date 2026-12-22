@@ -86,6 +86,7 @@ class Pet extends Body {
 
   /** Быстро пропасть: например, начался фильм на весь экран. */
   vanish() {
+    this.leaving = false;
     if (!this.visible) return;
     this.untie();
     this.setHover(false);
@@ -656,6 +657,7 @@ class Pet extends Body {
     this.goal = null;
     this.goalSize = 0;
     this.done = null;
+    this.leaving = false; // поймали на выходе: попрощается, когда отпустят
     this.doubt = 0;
     this.slip = null;
     this.trace = [];

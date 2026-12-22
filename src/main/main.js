@@ -25,7 +25,7 @@ const ASSETS = path.join(__dirname, '../../assets');
 const debugFile = arg('debug-file');
 const brokers = arg('brokers');
 
-let store; let world; let updates; let link; let me; let friend; let tray; let settings;
+let delay = null; let store; let world; let updates; let link; let me; let friend; let tray; let settings;
 let away = false; let locked = false; let heardAt = 0;
 let friendProfile = null; let servers = { up: 0, total: 0 }; let quitting = false;
 
@@ -67,7 +67,7 @@ app.whenReady().then(async () => {
   setInterval(checkAway, 2000);
 
   if (!store.data.welcomed && !process.argv.includes('--no-welcome')) openSettings();
-  if (debugFile) setInterval(writeDebug, 250);
+  if (debugFile) { delay = require('node:perf_hooks').monitorEventLoopDelay({ resolution: 5 }); delay.enable(); setInterval(writeDebug, 250); }
   if (debugFile && arg('wander')) setInterval(() => { for (const p of world.pets) if (p.mode === 'rest') p.moveAfter = 0; }, Number(arg('wander')) * 1000);
   if (debugFile && arg('meet')) setInterval(() => { world.duo.at = 0; }, Number(arg('meet')) * 1000);
   if (debugFile && arg('script')) setTimeout(async () => { openSettings(); await new Promise((r) => setTimeout(r, 1500)); console.log('сценарий:', JSON.stringify(await settings.webContents.executeJavaScript(fs.readFileSync(arg('script'), 'utf8')))); }, 5000);
@@ -390,7 +390,7 @@ function writeDebug() {
     at: Date.now(), scans: world.scans, scanMs: world.scanMs, appears: world.appears || 0, paused: world.paused, menu: trayMenu().items.map((i) => (i.type === 'separator' ? '-' : `${i.type === 'checkbox' ? (i.checked ? '[x] ' : '[ ] ') : ''}${i.label}`)),
     screens: world.screens.map((s) => ({ rect: s.rect, work: s.work, scale: s.scale, fullscreen: s.fullscreen, scanned: Boolean(s.grid) })), explorer: world.explorer, servers,
     friend: friendProfile,
-    load: app.getAppMetrics().map((m) => [m.type, m.cpu.cumulativeCPUUsage, m.memory.workingSetSize, m.pid]), idle: world.idle, away, calm: world.calm, napping: world.napping, ghost: world.ghost, mover: world.mover.alive, pets: world.pets.map((p) => ({ who: p.who, mode: p.mode, act: p.act, alpha: p.alpha, snooze: p.snooze, dir: p.dir, share: p.share, doubt: p.doubt, stride: p.stride, pos: p.pos, size: p.size, base: p.base, corner: p.corner, crowded: p.crowded, caps: p.caps, wears: p.wears, hwnd: p.hwnd, visible: p.win.isVisible(), rect: native.frame(p.hwnd) })),
+stall: [delay.percentile(99) / 1e6, delay.max / 1e6], load: app.getAppMetrics().map((m) => [m.type, m.cpu.cumulativeCPUUsage, m.memory.workingSetSize, m.pid]), idle: world.idle, away, calm: world.calm, napping: world.napping, ghost: world.ghost, mover: world.mover.alive, pets: world.pets.map((p) => ({ who: p.who, mode: p.mode, act: p.act, alpha: p.alpha, snooze: p.snooze, dir: p.dir, share: p.share, doubt: p.doubt, stride: p.stride, pos: p.pos, size: p.size, base: p.base, corner: p.corner, crowded: p.crowded, caps: p.caps, wears: p.wears, hwnd: p.hwnd, visible: p.win.isVisible(), rect: native.frame(p.hwnd) })),
   };
   fs.writeFile(`${debugFile}.tmp`, JSON.stringify(data), () => fs.rename(`${debugFile}.tmp`, debugFile, () => {}));
 }

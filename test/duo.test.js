@@ -51,3 +51,12 @@ test('спящего, занятого и прозрачного не беспо
   assert.ok(calm(pet(1, g)));
   for (const bad of [{ act: 'sleep' }, { mode: 'walk' }, { alpha: 0.3 }, { corner: true }, { snooze: true }, { doubt: 5 }]) assert.ok(!calm(pet(1, g, bad)), JSON.stringify(bad));
 });
+
+test('насколько персонаж закрывает чужой текст: пусто, наполовину, целиком, за краем экрана', () => {
+  const g = empty({ left: 480, top: 400, right: 800, bottom: 720 });
+  assert.equal(space.cover(g, 200, 720, 128, 160), 0);
+  assert.ok(space.cover(g, 640, 720, 128, 160) > 0.95);
+  const half = space.cover(g, 480, 720, 128, 160);
+  assert.ok(half > 0.35 && half < 0.65, `половина: ${half}`);
+  assert.equal(space.cover(g, -500, 720, 128, 160), 0);
+});
