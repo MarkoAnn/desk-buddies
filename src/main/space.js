@@ -497,4 +497,4 @@ function roofUnder(g, x, y) {
   return w && Math.abs(w.top - y) <= 4 ? w.hwnd : 0;
 }
 
-module.exports = { CELL, DESKTOP, BLOCKED, buildGrid, findSpots, chooseSpot, stillFree, walkRange, floorBelow, landing, cover, centre, stir, hwndAt, roofUnder, overlaps };
+module.exports = { CELL, DESKTOP, BLOCKED, integral, sum, buildGrid, findSpots, chooseSpot, stillFree, walkRange, floorBelow, landing, cover, centre, stir, hwndAt, roofUnder, overlaps };

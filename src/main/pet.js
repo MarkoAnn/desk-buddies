@@ -5,6 +5,7 @@ const native = require('./native');
 const space = require('./space');
 const { clock, stay, walk, hop, endOf } = require('./path');
 const { plan, throwSpeed, GRAVITY } = require('./flight');
+const { solids, touches, under, around, topBelow } = require('./solid');
 
 const STEPS = [1, 0.8, 0.63, 0.5];
 const PATIENCE = 3000; // мс: столько терпит курсор на себе, а потом не спеша отходит
@@ -534,6 +535,7 @@ class Pet extends Body {
     this.corner = false;
     const w = this.width;
     const h = this.size;
+    const blocks = (x, y) => { const { grid } = world.screenAt(x, y - 1); return grid ? solids(grid) : null; };
     const flight = plan({
       x: this.pos.x, y: this.pos.y, vx, vy, w, h, scale: this.home.scale, t: clock(),
       room: (x, y) => {
@@ -545,6 +547,10 @@ class Pet extends Body {
         const f = s.grid && space.landing(s.grid, x, y, w, h);
         return f ? { y: f.y, hwnd: f.hwnd, free: true } : { y: s.work.bottom, hwnd: 0, free: false };
       },
+      solid: (l, top, r, b, skip) => { const s = blocks((l + r) / 2, b); return Boolean(s) && touches(s, l, top, r, b, skip); },
+      under: (l, top, r, b) => { const s = blocks((l + r) / 2, b); return s ? under(s, l, top, r, b) : new Set(); },
+      around: (l, top, r, b, ...least) => { const s = blocks((l + r) / 2, b); return s && around(s, l, top, r, b, ...least); },
+      top: (l, r, y, skip) => { const s = blocks((l + r) / 2, y); return s && topBelow(s, l, r, y, skip); },
     });
     this.flight = flight;
     this.hard = false;
@@ -770,6 +776,7 @@ class Pet extends Body {
       if (next) this.go(world, next.spot, next.done); else world.requestScan(100);
       return;
     }
+    if (this.mode === 'drag' && g) solids(g); // держат: заранее узнаём, обо что он ударится
     if (this.mode !== 'rest' || !g) return;
     if (this.act === 'pulled' || this.act === 'flop') { world.requestScan(400); return; }
     if (this.doubt && world.scanAt < this.doubt + 40) { world.requestScan(60); return; } // снимок сделан раньше, чем сменилось окно
@@ -955,6 +962,7 @@ class Pet extends Body {
     this.grip = { x: this.pos.x - c.x, y: this.pos.y - c.y };
     this.drive();
     this.setMode('drag');
+    world.requestScan(0); // чтобы к броску знать, что сейчас на экране
     this.send('grab', { x: -this.grip.x / this.size, y: this.grip.y / this.size });
     world.wake();
   }

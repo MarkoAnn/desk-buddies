@@ -182,7 +182,7 @@ export class Ragdoll {
     if (this.act === 'flop') {
       // Уже лежит и катится: от удара подбрасывает, но на ноги не поднимает и на другой бок не переворачивает.
       const up = kind === 'wall' ? Math.min(4, Math.abs(vx) * 0.5) : Math.min(3.5, Math.abs(vy) * 0.3);
-      this.spin -= Math.sign(this.angle || this.side) * up;
+      if (Math.abs(this.angle) > 1.1) this.spin -= Math.sign(this.angle) * up; // несколько ударов подряд его не поднимут
       if (kind !== 'wall') this.squashSpeed -= Math.min(4, Math.abs(vy) * 0.25);
       return;
     }
