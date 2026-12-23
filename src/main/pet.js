@@ -4,7 +4,7 @@ const { Body } = require('./body');
 const native = require('./native');
 const space = require('./space');
 const { clock, stay, walk, hop, endOf } = require('./path');
-const { plan, throwSpeed } = require('./flight');
+const { plan, throwSpeed, GRAVITY } = require('./flight');
 
 const STEPS = [1, 0.8, 0.63, 0.5];
 const PATIENCE = 3000; // мс: столько терпит курсор на себе, а потом не спеша отходит
@@ -526,7 +526,7 @@ class Pet extends Body {
 
   // --- Полёт и падение ---
 
-  /** Летит с заданной скоростью, пока не упадёт. */
+  /** Летит с заданной скоростью, отскакивает и скользит, пока сам не остановится. */
   fly(world, vx, vy) {
     this.untie();
     this.grip = null;
@@ -543,13 +543,11 @@ class Pet extends Body {
       floor: (x, y) => {
         const s = world.screenAt(x, y - 1);
         const f = s.grid && space.landing(s.grid, x, y, w, h);
-        if (!f) return { y: s.work.bottom, hwnd: 0, free: false, min: x, max: x };
-        const r = space.walkRange(s.grid, x, f.y, w, h);
-        return { y: f.y, hwnd: f.hwnd, free: true, min: r.min, max: r.max };
+        return f ? { y: f.y, hwnd: f.hwnd, free: true } : { y: s.work.bottom, hwnd: 0, free: false };
       },
     });
     this.flight = flight;
-    this.fallFrom = this.pos.y;
+    this.hard = false;
     this.goal = { x: flight.land.x, y: flight.land.y };
     this.goalSize = this.size;
     if (Math.abs(vx) > 60) this.dir = Math.sign(vx);
@@ -562,12 +560,13 @@ class Pet extends Body {
     while (f.hits.length && f.hits[0].t <= t) {
       const hit = f.hits.shift();
       this.send('impact', { kind: hit.kind, vx: hit.vx / this.base, vy: hit.vy / this.base });
-      const last = !f.hits.length;
-      if (hit.kind !== 'floor' || !last) continue;
-      const hard = this.pos.y - this.fallFrom > this.size * 1.6 || Math.abs(hit.vx) > 500 * this.home.scale;
-      this.hard = hard;
-      this.act = hard ? 'flop' : 'idle';
-      if (hard && Math.random() < 0.5) this.say(pick(['ой!', 'уф', 'бух!']), 1100);
+      if (hit.kind !== 'floor' || this.hard) continue;
+      // Шлёпнулся: дальше отскакивает и скользит уже лёжа. На ноги встанет, только когда остановится.
+      const fell = (hit.vy * hit.vy) / (2 * GRAVITY * this.home.scale);
+      if (fell <= this.size * 1.6 && Math.abs(hit.vx) <= 200 * this.home.scale) continue; // мягко поставили
+      this.hard = true;
+      this.act = 'flop';
+      if (Math.random() < 0.5) this.say(pick(['ой!', 'уф', 'бух!']), 1100);
       this.sync();
     }
     if (t < f.end) return;

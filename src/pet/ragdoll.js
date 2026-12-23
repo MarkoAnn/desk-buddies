@@ -179,6 +179,13 @@ export class Ragdoll {
 
   /** Ударился: о пол (floor), край экрана (wall) или верх (top). Скорость удара в ростах в секунду, y вниз. */
   hit(kind, vx, vy) {
+    if (this.act === 'flop') {
+      // Уже лежит и катится: от удара подбрасывает, но на ноги не поднимает и на другой бок не переворачивает.
+      const up = kind === 'wall' ? Math.min(4, Math.abs(vx) * 0.5) : Math.min(3.5, Math.abs(vy) * 0.3);
+      this.spin -= Math.sign(this.angle || this.side) * up;
+      if (kind !== 'wall') this.squashSpeed -= Math.min(4, Math.abs(vy) * 0.25);
+      return;
+    }
     if (kind === 'wall') { this.spin += soft(vx * 0.9, 9); return; }
     this.squashSpeed -= Math.min(5.5, Math.abs(vy) * 0.32) * (kind === 'top' ? 0.5 : 1);
     if (Math.abs(vx) > 0.4) this.side = vx > 0 ? -1 : 1;

@@ -92,3 +92,24 @@ test('шлёпнулся: ложится, не проваливается под
   for (let i = 0; i < 200; i++) { d.restore(); d.step(1 / 60, 1); }
   assert.ok(Math.abs(body.rotation.z) < 0.01);
 });
+
+test('катится лёжа: отскоки и удары о край подбрасывают, но на ноги не ставят', async () => {
+  for (const dir of [1, -1]) {
+    const { d, body } = await doll();
+    d.setAct('fly');
+    for (let i = 0; i < 20; i++) { d.restore(); d.shift(0.12 * dir, -0.1); d.step(1 / 60, 1); }
+    d.hit('floor', 8 * dir, 10);
+    d.setAct('flop');
+    for (let i = 0; i < 25; i++) { d.restore(); d.shift(0.1 * dir, 0); d.step(1 / 60, 1); }
+    let least = 9;
+    for (let i = 0; i < 90; i++) {
+      if (i === 5) d.hit('floor', 6 * dir, 9);
+      if (i === 30) d.hit('wall', 12 * dir, 0);
+      if (i === 45) d.hit('floor', -4 * dir, 5);
+      d.restore(); d.shift((i < 30 ? 0.1 : -0.04) * dir, 0); d.step(1 / 60, 1);
+      least = Math.min(least, Math.abs(body.rotation.z));
+    }
+    assert.ok(least > 0.7, `поднялся до ${least}`);
+    assert.ok(Math.abs(body.rotation.z) > 1.2);
+  }
+});

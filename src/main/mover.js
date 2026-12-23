@@ -4,7 +4,7 @@ const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 
 const SLOTS = 2;
-const SEGMENTS = 12;
+const { SEGMENTS } = require('./flight'); // самый длинный путь бывает у броска
 const HEAD = 11; // персонаж, окно, правый край?, нижний край?, край x, край y, отступ x, отступ y, за курсором?, сколько отрезков, запас
 const SIZE = HEAD + SEGMENTS * 7;
 
