@@ -67,6 +67,45 @@ function gutters(blank, cols, rows, px) {
 }
 
 /**
+ * Просветы у края картинок и видео, даже шириной в одну точку снимка: под видео перед названием, между картинками в списке.
+ * Картинка: сплошь занятое место рядом с просветом. У текста между строками тоже просветы, но сплошным он не бывает.
+ * ground: точки снимка, где виден фон окна. Возвращает клетки, через которые проходит просвет.
+ */
+function seams(ground, sw, sh, shrink, cols, rows) {
+  const int = integral(ground, sw, sh);
+  const out = new Uint8Array(cols * rows);
+  const wide = Math.ceil(STREET / shrink);
+  const long = Math.ceil(ALLEY / shrink);
+  const full = (x0, y0, x1, y1) => x0 >= 0 && y0 >= 0 && x1 <= sw && y1 <= sh && sum(int, sw, x0, y0, x1, y1) <= 0.05 * (x1 - x0) * (y1 - y0);
+  const cut = (x, y) => { const c = (x / FINE) | 0; const r = (y / FINE) | 0; if (c < cols && r < rows) out[r * cols + c] = 1; };
+  // Если хоть часть просвета идёт вдоль картинки, режем по всей его длине: рядом может быть светлая надпись на кадре.
+  // Соседняя с просветом строка снимка бывает смешанной, поэтому смотрим через одну.
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0, from = 0; x <= sw; x++) {
+      if (x < sw && ground[y * sw + x]) continue;
+      for (let i = from; i + wide <= x; i += wide >> 2) {
+        if (!full(i, y - 1 - long, i + wide, y - 1) && !full(i, y + 2, i + wide, y + 2 + long)) continue;
+        for (let k = from; k < x; k++) cut(k, y);
+        break;
+      }
+      from = x + 1;
+    }
+  }
+  for (let x = 0; x < sw; x++) {
+    for (let y = 0, from = 0; y <= sh; y++) {
+      if (y < sh && ground[y * sw + x]) continue;
+      for (let i = from; i + long <= y; i += long >> 2) {
+        if (!full(x - 1 - long, i, x - 1, i + long) && !full(x + 2, i, x + 2 + long, i + long)) continue;
+        for (let k = from; k < y; k++) cut(x, k);
+        break;
+      }
+      from = y + 1;
+    }
+  }
+  return out;
+}
+
+/**
  * Карта твёрдых блоков по карте экрана из space.buildGrid. Считаем, только когда бросают, и один раз на снимок.
  * @returns {{cols:number, rows:number, px:number, origin:{x:number,y:number}, cells:Uint16Array, int:Int32Array}}
  * cells: номер блока в каждой клетке, 0 пусто. int: суммы, чтобы быстро проверять большие прямоугольники.
@@ -132,8 +171,19 @@ function solids(g) {
     else if (flat[i] >= 0 && base.every((v) => Math.abs(v - flat[i]) > TINT)) { cells[i] = 1; inked[i] = 1; }
   }
   cells = spread(spread(cells, cols, rows, JOIN, true), cols, rows, JOIN, false);
+  const ground = new Uint8Array(sw * sh); // то же самое, что blank, но по точкам снимка
+  for (let y = 0; y < sh; y++) {
+    const gr = Math.min(g.rows - 1, Math.floor(y / FINE / coarse)) * g.cols;
+    for (let x = 0; x < sw; x++) {
+      const base = grounds.get(g.zone[gr + Math.min(g.cols - 1, Math.floor(x / FINE / coarse))]);
+      if (!base) continue;
+      const v = lum[y * sw + x];
+      for (let k = 0; k < base.length; k++) if (Math.abs(base[k] - v) <= 12) { ground[y * sw + x] = 1; break; }
+    }
+  }
   const cut = gutters(blank, cols, rows, px);
-  for (let i = 0; i < cells.length; i++) if (cut[i]) cells[i] = 0;
+  const thin = seams(ground, sw, sh, g.shrink, cols, rows);
+  for (let i = 0; i < cells.length; i++) if (cut[i] || thin[i]) cells[i] = 0;
   const all = cells;
   cells = open(cells, cols, rows);
 

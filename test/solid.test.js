@@ -66,6 +66,16 @@ test('видео и список рядом с узким промежутком
   assert.equal(new Set([...a, ...b, ...c]).size, 3);
 });
 
+test('тёмная страница: видео отдельно от названия под ним и от картинок рядом, хотя просветы узкие', () => {
+  const photo = (l, t, r, b) => (x, y) => (within(x, y, l, t, r, b) ? 60 + ((x * 7 + y * 3) % 150) : undefined);
+  const title = (x, y) => { const v = text(44, 576, 500, 640)(x, y); return v === undefined ? undefined : 255 - v; };
+  const paint = both(photo(40, 80, 700, 564), title, photo(710, 80, 1000, 280), photo(710, 290, 1000, 490));
+  const s = solids(page((x, y) => { const v = paint(x, y); return v === undefined ? 15 : v; }));
+  const ids = [[300, 300], [200, 610], [850, 180], [850, 390]].map(([x, y]) => [...under(s, x, y, x + 24, y + 16)]);
+  assert.ok(ids.every((v) => v.length === 1), JSON.stringify(ids));
+  assert.equal(new Set(ids.flat()).size, 4, JSON.stringify(ids));
+});
+
 test('рабочий стол не твёрдый: ярлыки и фото на обоях пролетает', () => {
   const s = solids(page(text(80, 80, 900, 600), []));
   assert.ok(!touches(s, 0, 0, W, H));
