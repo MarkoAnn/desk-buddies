@@ -428,3 +428,34 @@ test('движется всё сразу: не скачет с места на �
   }
   assert.ok(went.length <= 3, `за 24 секунды пересел ${went.length} раз`);
 });
+
+test('навели курсор на персонажа, который стоит на тексте: показывается, ждёт и не уходит, а от колёсика сразу пропускает мышку', () => {
+  const busy = [{ left: 100, top: 100, right: 900, bottom: 600 }];
+  const { world, pet, went } = scene({ busy, at: { x: 500, y: 500 } });
+  Object.assign(pet, { alpha: 0.3, hover: false, doubt: 0, badSince: world.now - 5000, setHover() {}, fadeTo(a) { this.alpha = a; } });
+  Object.assign(world, { ghost: 0.3, cursorAt: 0, windowMovedAt: 0, asked: [], requestScan(ms) { this.asked.push(ms); }, focusSeen: () => true });
+  const step = (ms) => { world.now += ms; pet.reach(world); pet.veil(world); };
+  pet.wanted = true; // должен быть на экране: это решает main.js, и наведение мышки этого не меняет
+  step(50);
+  assert.ok(pet.alpha < 0.5, 'на тексте бледный');
+  Object.assign(world, { cursor: { x: 500, y: 430 }, cursorAt: world.now });
+  step(100);
+  assert.ok(pet.alpha < 0.5, 'курсор только пролетает');
+  step(300);
+  assert.equal(pet.alpha, 1);
+  pet.afterScan(world);
+  assert.equal(went.length, 0, 'ждёт, пока возьмут');
+  pet.letPass(world);
+  step(50);
+  assert.ok(pet.alpha < 0.5, 'листают: снова бледный');
+  step(500);
+  assert.ok(pet.alpha < 0.5, 'пока курсор не уберут, не показывается');
+  world.cursor = { x: 1000, y: 100 };
+  step(50);
+  world.cursor = { x: 500, y: 430 };
+  step(10);
+  pet.doubt = world.now + 5; // под ним открыли другое окно, а курсор остался на месте
+  step(500);
+  assert.ok(pet.alpha < 0.5, 'сменилось окно: человек занят своим делом');
+  assert.equal(pet.wanted, true, 'не спрятал сам себя');
+});

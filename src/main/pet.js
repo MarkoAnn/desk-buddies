@@ -8,6 +8,7 @@ const { plan, throwSpeed, GRAVITY } = require('./flight');
 const { solids, touches, under, around, topBelow } = require('./solid');
 
 const STEPS = [1, 0.8, 0.63, 0.5];
+const AIM = 250; // мс: курсор навели и задержали на столько, значит, хотят взять
 const PATIENCE = 3000; // мс: столько терпит курсор на себе, а потом не спеша отходит
 const REST = 60000; // мс: столько хотя бы посидит, прежде чем пересесть просто для разнообразия
 const DWELL = 6000; // мс: только что сел, за человеком в другое окно пока не бежит
@@ -39,6 +40,11 @@ class Pet extends Body {
     this.snooze = false; // человек отошёл
     this.after = null; // чем заняться после текущего
     this.loudUntil = 0;
+    this.overSince = 0; // с какого момента курсор на персонаже
+    this.nearSince = 0; // и с какого рядом с ним
+    this.apart = false; // курсор был в стороне: значит, если окажется на персонаже, то его навели нарочно
+    this.expected = false; // навели и ждут: сейчас возьмут
+    this.passAt = 0; // над персонажем крутили колёсико: пока курсор не сдвинется, мышку не ловим
     this.keep = null; // рабочее окно (0: рабочий стол), при котором персонажа бросили мышкой: пока оно впереди, живём там, где упали
     this.nest = null; // где упали
     this.banned = []; // откуда унесли мышкой: туда нельзя, пока то окно не откроют заново
@@ -230,6 +236,33 @@ class Pet extends Body {
   }
 
   // --- Курсор ---
+
+  /**
+   * Навели курсор и задержали: персонажа хотят взять. Тогда он хорошо виден, ловит мышку и не уходит, даже если стоит на тексте или видео.
+   * Не считается, если курсор здесь уже был, когда персонаж пришёл или сменилось окно: тогда человек занят своим делом.
+   */
+  reach(world) {
+    const { cursor: c, now } = world;
+    if (Math.hypot(c.x - this.pos.x, c.y - (this.pos.y - this.size / 2)) >= this.size) this.nearSince = 0; else if (!this.nearSince) this.nearSince = now;
+    if (this.mode !== 'rest' || this.leaving) { this.overSince = 0; this.apart = false; this.expected = false; return; }
+    const over = this.hover || (Math.abs(c.x - this.pos.x) < this.width * 0.5 && c.y > this.pos.y - this.size * 1.05 && c.y < this.pos.y + 4);
+    if (!over) { this.overSince = 0; this.apart = true; this.expected = false; return; }
+    if (!this.overSince) this.overSince = now;
+    if (this.doubt > this.overSince || now - this.overSince > PATIENCE + 1000) this.apart = false;
+    if (!this.apart) { this.expected = false; return; }
+    if (!this.expected && now - this.overSince >= AIM && now - world.cursorAt >= 100) this.expected = true;
+    if (this.expected) this.loudUntil = Math.max(this.loudUntil, now + 500);
+  }
+
+  /** Крутят колёсико: листают то, что под персонажем. Пропускаем мышку насквозь и не держимся за место. */
+  letPass(world) {
+    this.passAt = Date.now();
+    this.apart = false;
+    this.expected = false;
+    this.loudUntil = 0;
+    this.setHover(false);
+    world.requestScan(0);
+  }
 
   /** Курсор стоит на персонаже уже несколько секунд: значит, он загораживает. */
   shy(world) {
@@ -583,6 +616,8 @@ class Pet extends Body {
     if (this.keep !== null) this.nest = { ...this.pos };
     this.rest(world.now, this.hard ? 'flop' : 'idle', this.hard ? 1.15 : 1.5);
     if (!land.free) { this.crowded = false; this.badSince = world.now; world.requestScan(200); }
+    // Только что бросили: не бледнеет, пока лежит и пока не отошёл, чтобы его можно было сразу взять снова.
+    this.loudUntil = Math.max(this.loudUntil, world.now + (this.hard ? 1150 : 0) + 2200);
     if (this.size < this.userSize * this.home.scale * 0.95) this.moveAfter = world.now + 4000; // упал маленьким: скоро найдёт место, где вырасти
   }
 
@@ -608,6 +643,7 @@ class Pet extends Body {
       if (this.arrived(t)) this.finish(world);
     } else if (this.mode === 'walk') { if (this.arrived(t)) this.finish(world); } else if (world.now >= this.until) this.next(world);
     this.shy(world);
+    this.reach(world);
     this.veil(world);
     this.lookAround(world);
   }
@@ -675,8 +711,8 @@ class Pet extends Body {
     const g = world.screenAt(x, y - 1).grid;
     const s = share !== null ? share : g ? space.cover(g, x, y, this.width * 0.85, this.size * 0.95) : 0;
     let alpha = 1 - (1 - world.ghost) * ramp(s, 0.03, 0.2);
-    // Курсор рядом с персонажем, который стоит на тексте: человек читает или пишет именно здесь. Почти исчезаем.
-    const near = Math.hypot(world.cursor.x - x, world.cursor.y - (y - this.size / 2)) < this.size;
+    // Курсор задержался рядом с персонажем, который стоит на тексте: человек читает или пишет именно здесь. Почти исчезаем.
+    const near = this.nearSince && world.now - this.nearSince > 700 && Math.hypot(world.cursor.x - x, world.cursor.y - (y - this.size / 2)) < this.size;
     if (s > 0.1 && near) alpha = Math.min(alpha, world.ghost * 0.4);
     return alpha;
   }
@@ -780,6 +816,7 @@ class Pet extends Body {
     if (this.mode !== 'rest' || !g) return;
     if (this.act === 'pulled' || this.act === 'flop') { world.requestScan(400); return; }
     if (this.doubt && world.scanAt < this.doubt + 40) { world.requestScan(60); return; } // снимок сделан раньше, чем сменилось окно
+    if (this.expected) { world.requestScan(300); return; } // его вот-вот возьмут
     if (this.corner) { this.checkSeat(world, g); return; }
     if (this.crowded) {
       if (!world.focusSeen()) { world.requestScan(170); return; }

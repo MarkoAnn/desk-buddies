@@ -154,6 +154,7 @@ function release() {
   down = null;
   dragging = false;
 }
+window.addEventListener('wheel', () => { if (!down) api.wheel(); }, { passive: true });
 window.addEventListener('mouseup', release);
 window.addEventListener('blur', release);
 window.addEventListener('contextmenu', (e) => { e.preventDefault(); api.menu(); });

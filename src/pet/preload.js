@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('pet', {
   failed: (m) => ipcRenderer.send('pet:failed', m),
   hover: (v) => ipcRenderer.send('pet:hover', v),
   drag: (v) => ipcRenderer.send('pet:drag', v),
+  wheel: () => ipcRenderer.send('pet:wheel'),
   poke: () => ipcRenderer.send('pet:poke'),
   menu: () => ipcRenderer.send('pet:menu'),
 });

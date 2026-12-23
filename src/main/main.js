@@ -228,6 +228,7 @@ onPet('pet:failed', (p, m) => {
 });
 onPet('pet:hover', (p, v) => p.setHover(Boolean(v)));
 onPet('pet:drag', (p, v) => { if (v) p.startDrag(world); else p.endDrag(world); });
+onPet('pet:wheel', (p) => p.letPass(world));
 onPet('pet:poke', (p) => {
   p.bothered = 0; // гладят, а не гонят
   if (p === me) { p.greet(Date.now(), 'happy'); p.say(['♥', 'мур', 'хи-хи', '✿', 'ой!'][Math.floor(Math.random() * 5)]); return; }

@@ -134,7 +134,7 @@ class World {
     this.cursor = c;
     let fast = false;
     for (const p of this.pets) {
-      try { p.tick(this); p.sendCursor(this.cursor, this.catchMouse && p.alpha > 0.6); } catch (e) { console.error('персонаж:', e); }
+      try { p.tick(this); p.sendCursor(this.cursor, this.catchMouse && p.alpha > 0.6 && !(p.passAt && this.cursorAt <= p.passAt)); } catch (e) { console.error('персонаж:', e); }
       if (p.moving || p.hover) fast = true;
     }
     if (this.now - this.windowMovedAt < 600) fast = true;
