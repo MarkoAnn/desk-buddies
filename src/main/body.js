@@ -264,7 +264,9 @@ class Body {
   setHover(v) {
     if (this.hover === v) return;
     this.hover = v;
-    if (!this.win.isDestroyed()) this.win.setIgnoreMouseEvents(!v);
+    if (this.win.isDestroyed()) return;
+    this.win.setIgnoreMouseEvents(!v);
+    if (v) native.takeClicks(this.hwnd);
   }
 
   sendCursor(cursor, catchMouse) {

@@ -1,7 +1,7 @@
 {
   "name": "desk-buddies",
   "productName": "Desk Buddies",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "description": "Маленькие друзья на рабочем столе",
   "main": "src/main/main.js",
   "private": true,
@@ -40,7 +40,8 @@
       "!src/pet/pet.js",
       "!src/pet/actor.js",
       "!src/pet/ragdoll.js",
-      "!src/pet/gaze.js"
+      "!src/pet/gaze.js",
+      "!src/pet/change.js"
     ],
     "asarUnpack": [
       "src/main/scan-worker.js",

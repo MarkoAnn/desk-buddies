@@ -17,6 +17,8 @@ const GetWindow = user32.func('intptr_t __stdcall GetWindow(intptr_t, uint32)');
 const IsWindow = user32.func('bool __stdcall IsWindow(intptr_t)');
 const IsWindowVisible = user32.func('bool __stdcall IsWindowVisible(intptr_t)');
 const IsIconic = user32.func('bool __stdcall IsIconic(intptr_t)');
+const FindWindowExW = user32.func('intptr_t __stdcall FindWindowExW(intptr_t, intptr_t, str16, str16)');
+const ShowWindow = user32.func('bool __stdcall ShowWindow(intptr_t, int)');
 const IsZoomed = user32.func('bool __stdcall IsZoomed(intptr_t)');
 const GetWindowRect = user32.func('bool __stdcall GetWindowRect(intptr_t, _Out_ RECT*)');
 const GetClassNameW = user32.func('int __stdcall GetClassNameW(intptr_t, _Out_ uint16_t*, int)');
@@ -157,6 +159,22 @@ function lastInput() {
   return GetLastInputInfo(i) ? i.dwTime : 0;
 }
 
+const inner = (hwnd) => FindWindowExW(hwnd, 0, 'Chrome_RenderWidgetHostHWND', null);
+
+/** Дойдёт ли до окошка персонажа левый клик, см. takeClicks. */
+function takesClicks(hwnd) {
+  const h = inner(hwnd);
+  return h !== 0 && IsWindowVisible(h);
+}
+
+/**
+ * Клики принимает невидимое глазу внутреннее окно Chromium. Если окошко прятали, Electron показывает снова только внешнее,
+ * а оно неактивное, и Windows левый клик по нему выбрасывает. Поэтому внутреннее показываем сами.
+ */
+function takeClicks(hwnd) {
+  if (!takesClicks(hwnd)) ShowWindow(inner(hwnd), 8); // 8: показать, не делая активным
+}
+
 /** На время снимка убираем персонажей из кадра, чтобы видеть, что под ними. На самом экране ничего не мигает. */
 function hideFromCapture(hwnd, hidden) {
   return SetWindowDisplayAffinity(hwnd, hidden ? 0x11 : 0);
@@ -209,4 +227,4 @@ function onForeground(fn) {
 
 const isAlive = (h) => IsWindow(h) && IsWindowVisible(h) && !IsIconic(h) && !isCloaked(h);
 
-module.exports = { listWindows, fullscreenClass, listMonitors, frame, bounds, className, place, move, cursor, lastInput, hideFromCapture, isAlive, watch, onForeground, fineTimer, GetForegroundWindow, pidOf };
+module.exports = { takesClicks, takeClicks, listWindows, fullscreenClass, listMonitors, frame, bounds, className, place, move, cursor, lastInput, hideFromCapture, isAlive, watch, onForeground, fineTimer, GetForegroundWindow, pidOf };
