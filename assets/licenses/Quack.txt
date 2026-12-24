@@ -1,0 +1,4 @@
+Звук assets/quack.wav: "single quack from a duck", автор Mikes-MultiMedia
+https://freesound.org/people/Mikes-MultiMedia/sounds/418509/
+Лицензия: CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/
+Запись обрезана до 0,25 секунды и сделана громче.

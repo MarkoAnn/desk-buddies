@@ -149,13 +149,13 @@ function sendEmote(name, text = '') {
 }
 
 /**
- * Нажали на персонажа друга: зовём его, и у него на компьютере раздаётся «кря-кря».
+ * Нажали на персонажа друга: зовём его, и у него на компьютере раздаётся «кря».
  * Летит как обычное «помахать» с пометкой: если у друга старая версия, мой персонаж ему просто помашет.
  */
 const QUACK = 'кря';
 function callFriend() {
   friend.greet(Date.now(), 'happy', 2);
-  perform(me, 'wave', 'кря-кря!');
+  perform(me, 'wave', 'кря!');
   if (Date.now() - calledAt < 700) return; // сто нажатий подряд не должны превратиться в сто сообщений
   calledAt = Date.now();
   link.sendEvent('wave', QUACK);
@@ -194,7 +194,7 @@ function onFriendEvent(name, text) {
   if (Date.now() - heardAt < 400) return; // случайная очередь из десятков сообщений не должна мельтешить
   heardAt = Date.now();
   const calls = name === 'wave' && text === QUACK;
-  perform(friend, name, calls ? 'кря-кря!' : '');
+  perform(friend, name, calls ? 'кря!' : '');
   if (calls) playQuack();
   if (name === 'dance') me.greet(Date.now(), 'dance', 8);
 }
