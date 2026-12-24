@@ -31,6 +31,7 @@ class Body {
     this.fade = 200; // за сколько миллисекунд
     this.snap = 0; // растёт, когда рост надо сменить мгновенно, пока никто не видит
     this.name = '';
+    this.shadow = true; // рисовать ли тень под ногами
     this.sent = '';
     this.hover = false;
     this.lag = { x: 0, y: 0, at: 0 }; // сдвиги, о которых ещё не знает рэгдолл
@@ -112,12 +113,17 @@ class Body {
   sync() {
     const s = {
       act: this.act, dir: this.dir, size: this.size / this.base, visible: this.visible, name: this.name,
-      alpha: this.alpha, fade: this.fade, pace: this.pace, snap: this.snap, slow: this.snooze && this.act === 'sleep',
+      alpha: this.alpha, fade: this.fade, pace: this.pace, snap: this.snap, slow: this.snooze && this.act === 'sleep', shadow: this.shadow,
     };
     const key = JSON.stringify(s);
     if (key === this.sent) return;
     this.sent = key;
     this.send('state', s);
+  }
+
+  setShadow(on) {
+    this.shadow = on;
+    this.sync();
   }
 
   /** Плавно меняет видимость за ms миллисекунд. */
@@ -274,6 +280,7 @@ class Body {
     const inside = catchMouse && this.visible && cursor.x >= r.x && cursor.x < r.x + r.w && cursor.y >= r.y && cursor.y < r.y + r.h;
     if (!inside && !this.probing) return;
     this.probing = Boolean(inside);
+    if (inside && this.hover) native.takeClicks(this.hwnd); // под нагрузкой Chromium прячет внутреннее окно с опозданием, уже под курсором
     this.send('cursor', inside ? { x: cursor.x - r.x, y: cursor.y - r.y, w: r.w, h: r.h } : null);
   }
 

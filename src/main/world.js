@@ -331,8 +331,10 @@ class World {
     const began = Date.now();
     const shown = this.pets.filter((p) => p.visible);
     try {
-      for (const p of shown) native.hideFromCapture(p.hwnd, true);
-      if (shown.length) await sleep(45); // Windows применяет это со следующего кадра
+      if (this.noLens && shown.length) {
+        for (const p of shown) native.hideFromCapture(p.hwnd, true);
+        await sleep(45); // Windows применяет это со следующего кадра
+      }
       if (peek) {
         this.peekAt = began;
         this.peeks++;
@@ -362,7 +364,7 @@ class World {
       this.calm = same ? this.calm + 1 : 0;
       this.scanMs = ms;
     } finally {
-      for (const p of shown) if (!p.win.isDestroyed()) native.hideFromCapture(p.hwnd, false);
+      if (this.noLens) for (const p of shown) if (!p.win.isDestroyed()) native.hideFromCapture(p.hwnd, false);
       this.scanning = false;
     }
     this.now = Date.now();
@@ -376,7 +378,19 @@ class World {
     for (const p of this.pets) if (p.visible) p.afterScan(this);
   }
 
-  shoot(job) {
+  /** Снимок куска экрана без персонажей. */
+  async shoot(job) {
+    const skip = this.noLens ? [] : this.pets.filter((p) => !p.win.isDestroyed()).map((p) => p.hwnd);
+    const res = await this.ask({ ...job, skip });
+    // Лупы Windows на этом компьютере нет: прячем персонажей на время снимка, как раньше. Но если она хоть раз сработала,
+    // значит, просто заблокирован экран или открыт запрос Windows: пропускаем снимок и ждём.
+    if (res && res.lens) this.lensWorks = true;
+    this.blind = res && res.blind ? (this.blind || 0) + 1 : 0;
+    if (this.blind >= 8 && !this.lensWorks && !this.noLens) { this.noLens = true; console.error('экранная лупа не работает:', res.error || 'пустой снимок'); }
+    return res;
+  }
+
+  ask(job) {
     const { worker } = this;
     return new Promise((resolve) => {
       const id = (this.jobId = (this.jobId || 0) + 1);

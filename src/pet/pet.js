@@ -276,7 +276,7 @@ function pose(now) {
   const wide = k * (1 - squash * 0.5);
   stage.scale.set(flat && state.dir < 0 ? -wide : wide, k * (1 + squash), wide);
   shadow.scale.setScalar(k * (1 - squash * 0.4));
-  shadow.material.opacity += ((AIR.has(state.act) ? 0 : 1) - shadow.material.opacity) * (1 - Math.exp(-dt * 13));
+  shadow.material.opacity += ((AIR.has(state.act) || !state.shadow ? 0 : 1) - shadow.material.opacity) * (1 - Math.exp(-dt * 13));
 
   if (performer) {
     doll.restore();

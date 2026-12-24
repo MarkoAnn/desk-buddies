@@ -55,6 +55,7 @@ async function startUp() {
   me.wanted = true;
   world.pets.push(me);
   me.setUserSize(store.data.size);
+  me.setShadow(store.data.shadow);
   await me.setModel(...ownModel());
   world.start();
 
@@ -216,6 +217,7 @@ async function onFriend(p) {
     friend = new Pet('friend', world.mover);
     friend.onCrash = () => friend.endDrag(world);
     friend.setUserSize(store.data.size);
+    friend.setShadow(store.data.shadow);
     world.pets.push(friend);
   }
   friend.name = p.name || 'Друг';
@@ -403,6 +405,7 @@ handle('toggle', ({ key, value }) => {
   if (key === 'autostart') { setAutostart(Boolean(value)); return; }
   if (key === 'shown') { showPets(Boolean(value)); return; }
   if (key === 'shareAway') { store.save({ shareAway: Boolean(value) }); link.setMe(myProfile()); pushStatus(); return; }
+  if (key === 'shadow') { store.save({ shadow: Boolean(value) }); for (const p of world.pets) p.setShadow(store.data.shadow); pushStatus(); return; }
   if (key === 'quack') { store.save({ quack: Boolean(value) }); pushStatus(); return; }
   if (key !== 'catchMouse') return;
   store.save({ catchMouse: Boolean(value) });
