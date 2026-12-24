@@ -27,7 +27,7 @@ const debugFile = arg('debug-file');
 const brokers = arg('brokers');
 
 let delay = null; let store; let world; let updates; let link; let me; let friend; let tray; let settings;
-let away = false; let locked = false; let heardAt = 0; let calledAt = 0; let quackAt = 0; let quack = null;
+let away = false; let locked = false; let heardAt = 0; let quack = null; let quacks = 0; let quacking = null;
 const toTell = []; const toRepeat = []; let tellAt = 0; // слова друга: ждут очереди и ждут человека
 let friendProfile = null; let servers = { up: 0, total: 0 }; let quitting = false;
 
@@ -157,15 +157,17 @@ const QUACK = 'кря';
 function callFriend() {
   friend.greet(Date.now(), 'happy', 2);
   perform(me, 'wave', 'кря!');
-  if (Date.now() - calledAt < 700) return; // сто нажатий подряд не должны превратиться в сто сообщений
-  calledAt = Date.now();
-  link.sendEvent('wave', QUACK);
+  link.sendEvent('wave', QUACK); // каждое нажатие: кряками можно засыпать
 }
 
-/** Друг зовёт. Когда компьютер заблокирован, молчим. */
-function playQuack() {
-  if (!store.data.quack || locked || Date.now() - quackAt < 700) return;
-  quackAt = Date.now();
+const QUACK_GAP = 100; // сам кряк умещается примерно в столько миллисекунд, дальше тихий хвост
+
+/** Друг зовёт. Кряки, пришедшие разом, играем по очереди, чтобы был слышен каждый. Когда компьютер заблокирован, молчим. */
+function playQuacks() {
+  if (!store.data.quack || locked) quacks = 0;
+  if (!quacks || quacking) return;
+  quacks--;
+  quacking = setTimeout(() => { quacking = null; playQuacks(); }, QUACK_GAP);
   try {
     quack = quack || fs.readFileSync(path.join(ASSETS, 'quack.wav'));
     native.playSound(quack);
@@ -192,11 +194,11 @@ function onFriendEvent(name, text) {
     tellNext();
     return;
   }
+  const calls = name === 'wave' && text === QUACK;
+  if (calls) { quacks = Math.min(quacks + 1, 15); playQuacks(); } // не больше полутора секунд про запас: друг перестал, и мы скоро замолчим
   if (Date.now() - heardAt < 400) return; // случайная очередь из десятков сообщений не должна мельтешить
   heardAt = Date.now();
-  const calls = name === 'wave' && text === QUACK;
   perform(friend, name, calls ? 'кря!' : '');
-  if (calls) playQuack();
   if (name === 'dance') me.greet(Date.now(), 'dance', 8);
 }
 
