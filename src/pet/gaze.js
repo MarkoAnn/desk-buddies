@@ -27,7 +27,8 @@ export class Gaze {
   /** Точка, на которую смотреть, относительно ног, в ростах; y вверх. null: смотреть прямо. */
   look(p) { this.goal = p; }
 
-  get busy() { return Math.abs(this.turnSpeed) + Math.abs(this.tiltSpeed) > 0.03; }
+  /** Как быстро сейчас поворачивается голова, радиан в секунду. */
+  get pace() { return Math.abs(this.turnSpeed) + Math.abs(this.tiltSpeed); }
 
   restore() {
     if (!this.moved) return;

@@ -6,6 +6,7 @@ const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, nativeImage, screen, cl
 const arg = (name) => { const a = process.argv.find((x) => x.startsWith(`--${name}=`)); return a ? a.slice(name.length + 3) : null; };
 const profile = arg('profile-dir'); // отдельный профиль нужен, чтобы запустить две копии для проверки
 if (profile) app.setPath('userData', path.resolve(profile));
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion'); // слежка Chromium за перекрытием окон: персонажи всегда сверху, она только тратит процессор
 if (!app.requestSingleInstanceLock() || process.argv.includes('--quit')) app.exit(0);
 
 require('./log').keepLog(path.join(app.getPath('userData'), 'log.txt'));
@@ -266,7 +267,8 @@ function trayMenu() {
 function showPets(on) {
   store.save({ shown: on });
   world.paused = !on;
-  world.refreshPets();
+  if (on) world.requestScan(0); // пока прятались, экран не снимали: сначала посмотрим, где свободно, потом появимся
+  else world.refreshPets();
   pushStatus();
   if (!on) hint('Персонажи спрятались', 'Вернуть их можно в настройках: нажми на значок возле часов.');
 }
@@ -427,7 +429,7 @@ async function testUpdate() {
 function writeDebug() {
   if (settings && !settings.shot) { settings.shot = true; setTimeout(async () => fs.writeFileSync(`${debugFile}.settings.png`, (await settings.webContents.capturePage()).toPNG()), 2500); }
   const data = {
-    at: Date.now(), scans: world.scans, scanMs: world.scanMs, appears: world.appears || 0, paused: world.paused, menu: trayMenu().items.map((i) => (i.type === 'separator' ? '-' : `${i.type === 'checkbox' ? (i.checked ? '[x] ' : '[ ] ') : ''}${i.label}`)),
+    at: Date.now(), scans: world.scans, peeks: world.peeks, scanMs: world.scanMs, appears: world.appears || 0, paused: world.paused, menu: trayMenu().items.map((i) => (i.type === 'separator' ? '-' : `${i.type === 'checkbox' ? (i.checked ? '[x] ' : '[ ] ') : ''}${i.label}`)),
     screens: world.screens.map((s) => ({ rect: s.rect, work: s.work, scale: s.scale, fullscreen: s.fullscreen, scanned: Boolean(s.grid) })), explorer: world.explorer, servers,
     friend: friendProfile,
 stall: [delay.percentile(99) / 1e6, delay.max / 1e6], load: app.getAppMetrics().map((m) => [m.type, m.cpu.cumulativeCPUUsage, m.memory.workingSetSize, m.pid]), idle: world.idle, away, front: world.front, focus: world.focus, calm: world.calm, napping: world.napping, ghost: world.ghost, mover: world.mover.alive, pets: world.pets.map((p) => ({ who: p.who, mode: p.mode, act: p.act, alpha: p.alpha, snooze: p.snooze, dir: p.dir, share: p.share, under: p.under, keep: p.keep, seek: p.seek, heading: p.heading, banned: p.banned.length, stir: world.gridFor(p) ? p.stirred(world) : null, doubt: p.doubt, stride: p.stride, pos: p.pos, size: p.size, base: p.base, corner: p.corner, crowded: p.crowded, caps: p.caps, wears: p.wears, hwnd: p.hwnd, visible: p.win.isVisible(), rect: native.frame(p.hwnd) })),

@@ -9,10 +9,12 @@ const { Duo } = require('./duo');
 
 const SHRINK = 4;
 const SCAN_EVERY = 2500;
-const SCAN_FAST = 600; // человек листает или печатает
+const SCAN_FAST = 600; // человек листает или печатает: проверяем, не задело ли это персонажа
+const SCAN_HANDS = 1800; // и так часто при этом смотрим на весь экран
 const SCAN_CALM = 6000; // на экране ничего не меняется
 const SCAN_IDLE = 12000; // за компьютером никого нет
 const SETTLE = 450; // столько ждём после переключения: вдруг окна просто листают
+const AROUND = 80; // пикселей вокруг персонажа: движение на таком расстоянии его уже касается, см. AROUND в space.js
 const EXPLORER = 'CabinetWClass';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const inside = (r, x, y) => x >= r.left && x < r.right && y >= r.top && y < r.bottom;
@@ -32,6 +34,8 @@ class World {
     this.scanAt = 0; // когда начался последний удачный снимок
     this.windowMovedAt = 0; // когда последний раз двигали окно, к которому привязан персонаж
     this.scans = 0;
+    this.peekAt = 0; // когда последний раз смотрели только вокруг персонажа
+    this.peeks = 0;
     this.scanMs = 0;
     this.cursor = native.cursor();
     this.cursorAt = 0; // когда курсор последний раз двигался
@@ -182,8 +186,13 @@ class World {
     this.lookFullscreen(windows);
     this.lookExplorer(windows);
     if (!this.explorer) this.duo.tick(this);
-    if (this.busyHands() && Date.now() - this.scanAt > SCAN_FAST) this.requestScan(0);
-    if (Date.now() >= this.nextScan && !this.scanning && Date.now() - this.windowMovedAt > 250 && this.screens.some((s) => !s.fullscreen)) this.scan();
+    const now = Date.now();
+    let peek = false;
+    if (this.busyHands() && now - Math.max(this.scanAt, this.peekAt) > SCAN_FAST) {
+      if (now - this.scanAt < SCAN_HANDS && this.canPeek(mark)) peek = true; else this.requestScan(0);
+    }
+    const due = now >= this.nextScan;
+    if ((due || peek) && !this.scanning && now - this.windowMovedAt > 250 && this.needed()) this.scan(peek && !due);
   }
 
   /** В каком окне человек сейчас работает. Меню, мелкие окошки и щелчок по панели задач его не меняют. */
@@ -276,18 +285,59 @@ class World {
     return one ? [main] : open;
   }
 
+  /** Нужны ли снимки вообще: не нужны, если всё занято полным экраном или персонажей спрятали. */
+  needed() { return this.screens.some((s) => !s.fullscreen) && (!this.paused || this.pets.some((p) => p.visible)); }
+
+  /** Хватит ли посмотреть только вокруг персонажей: все спокойно сидят, а окна те же, что на прошлом снимке. */
+  canPeek(mark) {
+    const shown = this.pets.filter((p) => p.visible);
+    return shown.length > 0 && this.focusSeen() && (!this.explorer || this.explorerSeen())
+      && shown.every((p) => p.mode === 'rest' && !p.crowded && !p.doubt && !p.badSince && p.home && p.home.seen && p.home.seenMark === mark);
+  }
+
+  /** Кусочек экрана вокруг персонажа, ровно по точкам уменьшенного снимка: { x, y, w, h } от угла монитора. */
+  around(p) {
+    const m = p.home.rect;
+    const step = (v) => Math.floor(v / SHRINK) * SHRINK;
+    const pad = AROUND + 2 * SHRINK;
+    const x = step(Math.max(0, p.pos.x - p.width / 2 - pad - m.left));
+    const y = step(Math.max(0, p.pos.y - p.size - pad - m.top));
+    return { x, y, w: step(Math.min(m.right - m.left, p.pos.x + p.width / 2 + pad - m.left) - x), h: step(Math.min(m.bottom - m.top, p.pos.y + pad - m.top) - y) };
+  }
+
+  /** Всё ли вокруг персонажей так же, как на прошлом снимке. */
+  async quiet(shown) {
+    for (const p of shown) {
+      const { home } = p;
+      const { x, y, w, h } = this.around(p);
+      const sw = w / SHRINK;
+      const sh = h / SHRINK;
+      if (sw < 8 || sh < 8) return false;
+      const res = await this.shoot({ x: home.rect.left + x, y: home.rect.top + y, w, h, sw, sh });
+      if (!res || !res.lum || !home.seen || p.home !== home) return false;
+      if (differs(res.lum, sw, sh, home.seen, Math.floor((home.rect.right - home.rect.left) / SHRINK), x / SHRINK, y / SHRINK)) return false;
+    }
+    return true;
+  }
+
   requestScan(delay) { this.nextScan = Math.min(this.nextScan, Date.now() + delay); }
 
-  async scan() {
+  /** Снимок экрана. peek: сначала посмотреть только вокруг персонажей, и если там всё по-старому, на этом и закончить. */
+  async scan(peek = false) {
     if (!this.worker) return;
     this.scanning = true;
-    this.nextScan = Date.now() + (this.idle > 90 ? SCAN_IDLE : this.calm > 4 ? SCAN_CALM : SCAN_EVERY);
+    if (!peek) this.nextScan = Date.now() + (this.idle > 90 ? SCAN_IDLE : this.calm > 4 ? SCAN_CALM : SCAN_EVERY);
     let same = true;
     const began = Date.now();
     const shown = this.pets.filter((p) => p.visible);
     try {
       for (const p of shown) native.hideFromCapture(p.hwnd, true);
       if (shown.length) await sleep(45); // Windows применяет это со следующего кадра
+      if (peek) {
+        this.peekAt = began;
+        this.peeks++;
+        if (await this.quiet(shown)) return;
+      }
       let ms = 0;
       for (const s of this.toScan(shown)) {
         const m = s.rect;
@@ -339,4 +389,13 @@ class World {
   }
 }
 
-module.exports = { World };
+/** Отличается ли маленький снимок от того же места большого. Край не сравниваем: там уменьшение видит соседей по-разному. */
+function differs(part, sw, sh, whole, width, left, top) {
+  let n = 0;
+  for (let y = 2; y < sh - 2; y++) {
+    for (let x = 2; x < sw - 2; x++) if (Math.abs(part[y * sw + x] - whole[(y + top) * width + x + left]) > 8 && ++n > 1) return true;
+  }
+  return false;
+}
+
+module.exports = { World, differs };
