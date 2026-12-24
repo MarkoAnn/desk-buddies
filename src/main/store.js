@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const DEFAULTS = { name: '', model: 'Cat', custom: null, size: 125, sizing: 2, ghost: 30, shareAway: true, code: null, autostart: true, catchMouse: true, shown: true, trayHint: false, library: [], welcomed: false };
+const DEFAULTS = { name: '', model: 'Cat', custom: null, size: 125, sizing: 2, ghost: 30, shareAway: true, quack: true, code: null, autostart: true, catchMouse: true, shown: true, trayHint: false, library: [], welcomed: false };
 const MAX_LOCAL = 60 * 1024 * 1024;
 
 class Store {

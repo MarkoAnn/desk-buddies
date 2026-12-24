@@ -83,3 +83,14 @@ test('своя модель доезжает целой', async () => {
 test('странные данные из сети обрезаются', () => {
   assert.deepEqual(cleanProfile({ name: 'x'.repeat(99), model: '../../secret', custom: { hash: '../a', type: 'exe' } }), { name: 'x'.repeat(24), model: '../../secret' });
 });
+
+test('пометка «кря» доходит до друга вместе с маханием и приходит один раз', async () => {
+  const [x, y] = [await broker(), await broker()]; const code = createCode();
+  const a = user([x.url, y.url]); const b = user([x.url, y.url]); const got = [];
+  b.on('event', (name, text) => got.push([name, text]));
+  a.start(code, me('Аня')); b.start(code, me('Боря'));
+  assert.ok(await wait(() => a.friend && b.friend));
+  a.sendEvent('wave', 'кря'); assert.ok(await wait(() => got.length)); await new Promise((r) => setTimeout(r, 200));
+  assert.deepEqual(got, [['wave', 'кря']]);
+  a.stop(); b.stop(); x.close(); y.close();
+});

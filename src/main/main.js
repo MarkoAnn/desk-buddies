@@ -27,7 +27,7 @@ const debugFile = arg('debug-file');
 const brokers = arg('brokers');
 
 let delay = null; let store; let world; let updates; let link; let me; let friend; let tray; let settings;
-let away = false; let locked = false; let heardAt = 0;
+let away = false; let locked = false; let heardAt = 0; let calledAt = 0; let quackAt = 0; let quack = null;
 const toTell = []; const toRepeat = []; let tellAt = 0; // слова друга: ждут очереди и ждут человека
 let friendProfile = null; let servers = { up: 0, total: 0 }; let quitting = false;
 
@@ -148,6 +148,29 @@ function sendEmote(name, text = '') {
   link.sendEvent(name, text);
 }
 
+/**
+ * Нажали на персонажа друга: зовём его, и у него на компьютере раздаётся «кря-кря».
+ * Летит как обычное «помахать» с пометкой: если у друга старая версия, мой персонаж ему просто помашет.
+ */
+const QUACK = 'кря';
+function callFriend() {
+  friend.greet(Date.now(), 'happy', 2);
+  perform(me, 'wave', 'кря-кря!');
+  if (Date.now() - calledAt < 700) return; // сто нажатий подряд не должны превратиться в сто сообщений
+  calledAt = Date.now();
+  link.sendEvent('wave', QUACK);
+}
+
+/** Друг зовёт. Когда компьютер заблокирован, молчим. */
+function playQuack() {
+  if (!store.data.quack || locked || Date.now() - quackAt < 700) return;
+  quackAt = Date.now();
+  try {
+    quack = quack || fs.readFileSync(path.join(ASSETS, 'quack.wav'));
+    native.playSound(quack);
+  } catch (e) { console.error('кряк не прозвучал:', e); }
+}
+
 /** Слова друга показываем по одному. Если за компьютером никого, повторим, когда человек вернётся. */
 function tellNext() {
   if (!toTell.length || locked || world.napping || Date.now() < tellAt) return;
@@ -170,7 +193,9 @@ function onFriendEvent(name, text) {
   }
   if (Date.now() - heardAt < 400) return; // случайная очередь из десятков сообщений не должна мельтешить
   heardAt = Date.now();
-  perform(friend, name, '');
+  const calls = name === 'wave' && text === QUACK;
+  perform(friend, name, calls ? 'кря-кря!' : '');
+  if (calls) playQuack();
   if (name === 'dance') me.greet(Date.now(), 'dance', 8);
 }
 
@@ -233,7 +258,7 @@ onPet('pet:wheel', (p) => p.letPass(world));
 onPet('pet:poke', (p) => {
   p.bothered = 0; // гладят, а не гонят
   if (p === me) { p.greet(Date.now(), 'happy'); p.say(['♥', 'мур', 'хи-хи', '✿', 'ой!'][Math.floor(Math.random() * 5)]); return; }
-  sendEmote('wave');
+  if (friendProfile) callFriend();
 });
 onPet('pet:menu', (p) => {
   const name = friendProfile && (friendProfile.name || 'друг');
@@ -378,6 +403,7 @@ handle('toggle', ({ key, value }) => {
   if (key === 'autostart') { setAutostart(Boolean(value)); return; }
   if (key === 'shown') { showPets(Boolean(value)); return; }
   if (key === 'shareAway') { store.save({ shareAway: Boolean(value) }); link.setMe(myProfile()); pushStatus(); return; }
+  if (key === 'quack') { store.save({ quack: Boolean(value) }); pushStatus(); return; }
   if (key !== 'catchMouse') return;
   store.save({ catchMouse: Boolean(value) });
   world.catchMouse = store.data.catchMouse;

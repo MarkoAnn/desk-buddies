@@ -30,6 +30,7 @@ const UnhookWinEvent = user32.func('bool __stdcall UnhookWinEvent(intptr_t)');
 const winmm = koffi.load('winmm.dll');
 const timeBeginPeriod = winmm.func('uint32 __stdcall timeBeginPeriod(uint32)');
 const timeEndPeriod = winmm.func('uint32 __stdcall timeEndPeriod(uint32)');
+const PlaySoundW = winmm.func('bool __stdcall PlaySoundW(void*, intptr_t, uint32)');
 const GetForegroundWindow = user32.func('intptr_t __stdcall GetForegroundWindow()');
 const GetLastInputInfo = user32.func('bool __stdcall GetLastInputInfo(_Inout_ LASTINPUTINFO*)');
 const GetCursorPos = user32.func('bool __stdcall GetCursorPos(_Out_ POINT*)');
@@ -180,6 +181,14 @@ function hideFromCapture(hwnd, hidden) {
   return SetWindowDisplayAffinity(hwnd, hidden ? 0x11 : 0);
 }
 
+let playing = null; // Windows читает звук прямо из этой памяти, поэтому держим её, пока он играет
+/** Проигрывает WAV и сразу возвращается, не дожидаясь конца. */
+function playSound(wav) {
+  const ok = PlaySoundW(wav, 0, 0x7); // из памяти, не дожидаясь, без звука ошибки
+  playing = wav;
+  return ok;
+}
+
 /** Обычно таймеры Windows срабатывают с точностью 16 мс. Пока кто-то движется, просим точность 1 мс. */
 let fine = false;
 function fineTimer(on) {
@@ -227,4 +236,4 @@ function onForeground(fn) {
 
 const isAlive = (h) => IsWindow(h) && IsWindowVisible(h) && !IsIconic(h) && !isCloaked(h);
 
-module.exports = { takesClicks, takeClicks, listWindows, fullscreenClass, listMonitors, frame, bounds, className, place, move, cursor, lastInput, hideFromCapture, isAlive, watch, onForeground, fineTimer, GetForegroundWindow, pidOf };
+module.exports = { playSound, takesClicks, takeClicks, listWindows, fullscreenClass, listMonitors, frame, bounds, className, place, move, cursor, lastInput, hideFromCapture, isAlive, watch, onForeground, fineTimer, GetForegroundWindow, pidOf };

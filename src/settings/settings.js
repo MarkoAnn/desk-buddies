@@ -43,7 +43,7 @@ function cell({ title, img, pressed, onPick, onForget }) {
   return wrap;
 }
 
-const TOGGLES = ['autostart', 'catchMouse', 'shown', 'shareAway'];
+const TOGGLES = ['autostart', 'catchMouse', 'shown', 'shareAway', 'quack'];
 function sliders() {
   $('size-text').textContent = $('size').value;
   $('ghost-text').textContent = `${$('ghost').value}%`;
